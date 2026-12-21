@@ -1,4 +1,3 @@
-import { env } from '$env/dynamic/public';
 import type { BatchUploadPayload } from './types';
 
 export type { BatchUploadPayload };
@@ -7,7 +6,7 @@ export type { BatchUploadPayload };
 export { openProgressStream } from './sse';
 
 // Prefer same-origin when PUBLIC_BACKEND_URL is empty or unset (for baked SPA inside the container)
-const RAW = (env.PUBLIC_BACKEND_URL as string | undefined) || '';
+const RAW = (import.meta.env.PUBLIC_BACKEND_URL as string | undefined) || '';
 const BACKEND = RAW && RAW.trim() !== '' ? RAW.replace(/\/$/, '') : '';
 
 /** Build a backend API URL respecting PUBLIC_BACKEND_URL. */

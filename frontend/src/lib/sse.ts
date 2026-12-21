@@ -7,10 +7,9 @@
  * colocated with its UI.
  */
 
-import { env } from '$env/dynamic/public';
 import type { CompressStats } from './types';
 
-const RAW = (env.PUBLIC_BACKEND_URL as string | undefined) || '';
+const RAW = (import.meta.env.PUBLIC_BACKEND_URL as string | undefined) || '';
 const BACKEND = RAW && RAW.trim() !== '' ? RAW.replace(/\/$/, '') : '';
 
 // ---------------------------------------------------------------------------
