@@ -106,7 +106,7 @@ RUN git clone --depth 1 --branch n8.1.4 https://github.com/FFmpeg/FFmpeg.git ffm
         cd .. && rm -rf ffmpeg-8.1.4 nv-codec-headers /build
 
 # Stage 2: Build Frontend
-FROM node:20-alpine AS frontend-build
+FROM node:22-alpine AS frontend-build
 
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json* ./

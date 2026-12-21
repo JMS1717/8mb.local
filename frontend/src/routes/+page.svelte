@@ -1004,8 +1004,9 @@
           progress = Math.max(0, Math.min(100, Number(data.progress || 0)));
 
           if (typeof data.eta_seconds === 'number' && isFinite(data.eta_seconds) && data.eta_seconds > 0) {
-            etaSeconds = data.eta_seconds;
-            etaLabel = formatEta(etaSeconds);
+            const nextEta = data.eta_seconds;
+            etaSeconds = nextEta;
+            etaLabel = formatEta(nextEta);
           } else {
             etaSeconds = null;
             etaLabel = null;

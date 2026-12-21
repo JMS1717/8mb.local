@@ -1,8 +1,7 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount } from 'svelte';
-	import { page } from '$app/stores';
-	import { base } from '$app/paths';
+	import { page } from '$app/state';
 	import { downloadUrl } from '$lib/api';
 	import {
 		ACTIVE_JOB_KEY,
@@ -109,7 +108,7 @@
 			<div class="flex items-center gap-3 min-w-0 shrink-0">
 				<a href="/" class="flex items-center gap-2 font-bold text-white shrink-0 rounded-md px-1 py-0.5 hover:text-indigo-200 transition-colors">
 					<img
-						src="{base}/favicon.svg"
+						src="/favicon.svg"
 						alt=""
 						aria-hidden="true"
 						class="h-7 w-7 rounded-lg shadow-sm shadow-indigo-950/60 shrink-0"
@@ -141,7 +140,7 @@
 
 			<nav aria-label="Main navigation" class="flex items-center gap-1 overflow-x-auto">
 				{#each NAV_ITEMS as item}
-					{@const active = isNavActive($page.url.pathname, item.href)}
+					{@const active = isNavActive(page.url.pathname, item.href)}
 					<a
 						href={item.href}
 						aria-current={active ? 'page' : undefined}

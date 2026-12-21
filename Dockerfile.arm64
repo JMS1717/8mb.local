@@ -2,7 +2,7 @@
 # oneVPL, and Intel media-driver build artifacts. The distro FFmpeg build
 # supplies CPU, NVENC, and VAAPI integrations; runtime one-frame probes decide
 # which hardware path is genuinely usable on the host.
-FROM --platform=$BUILDPLATFORM node:20-alpine AS frontend-build
+FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend-build
 
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./

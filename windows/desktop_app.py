@@ -58,6 +58,12 @@ def _bind_listen_socket(requested: int | None) -> tuple[socket.socket, int]:
     for candidate in candidates:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
+            # Uvicorn normally sets SO_REUSEADDR itself. Because we pre-bind,
+            # restore it on POSIX so a quick restart on the same port is not
+            # blocked by TIME_WAIT. Never set it on Windows, where it would
+            # allow another process to bind the same port.
+            if sys.platform != "win32":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", candidate))
             sock.listen(128)
             return sock, int(sock.getsockname()[1])

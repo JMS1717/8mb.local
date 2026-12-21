@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
 
-  $: status = $page.status || 500;
+  $: status = page.status || 500;
   $: isNotFound = status === 404;
-  $: errorMessage = $page.error?.message || (isNotFound ? 'The page you are looking for does not exist.' : 'An unexpected error occurred.');
+  $: errorMessage = page.error?.message || (isNotFound ? 'The page you are looking for does not exist.' : 'An unexpected error occurred.');
 </script>
 
 <svelte:head>
