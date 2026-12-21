@@ -8,3 +8,4 @@ services:
     group_add:
       - "${VIDEO_GID:-44}"
       - "${RENDER_GID:-109}"
+    stop_grace_period: 35s

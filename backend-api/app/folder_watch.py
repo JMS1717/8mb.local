@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import shutil
 import time
 import uuid
 from pathlib import Path
@@ -30,12 +31,12 @@ def _key(path: Path) -> str:
     return os.path.normcase(os.path.abspath(str(path)))
 
 
-def _candidate_files(root: Path, recursive: bool) -> list[Path]:
+def _candidate_files_with_stat(root: Path, recursive: bool) -> list[tuple[Path, os.stat_result]]:
     if recursive:
         iterator = root.rglob('*')
     else:
         iterator = root.iterdir()
-    result: list[Path] = []
+    result: list[tuple[Path, os.stat_result]] = []
     for path in iterator:
         try:
             if not path.is_file() or path.suffix.lower() not in VIDEO_EXTENSIONS:
@@ -44,10 +45,14 @@ def _candidate_files(root: Path, recursive: bool) -> list[Path]:
                 continue
             if 'processed' in {part.lower() for part in path.relative_to(root).parts[:-1]}:
                 continue
-            result.append(path)
+            result.append((path, path.stat()))
         except (OSError, ValueError):
             continue
-    return sorted(result, key=lambda item: _key(item))
+    return sorted(result, key=lambda item: _key(item[0]))
+
+
+def _candidate_files(root: Path, recursive: bool) -> list[Path]:
+    return [path for path, _ in _candidate_files_with_stat(root, recursive)]
 
 
 def _unique_destination(path: Path) -> Path:
@@ -64,6 +69,7 @@ class FolderWatchService:
     def __init__(self) -> None:
         self._task: asyncio.Task | None = None
         self._pending: dict[str, dict[str, Any]] = {}
+        self._pending_paths: set[str] = set()
         self._stable: dict[str, tuple[int, int, float]] = {}
         self._last_scan = 0.0
         self._last_error = ''
@@ -127,6 +133,7 @@ class FolderWatchService:
             if task_id in self._pending:
                 continue
             self._pending[task_id] = dict(record)
+            self._pending_paths.add(_key(Path(str(record['input_path']))))
             restored += 1
         if restored:
             self._queued_total += restored
@@ -153,15 +160,15 @@ class FolderWatchService:
         self._last_scan = time.time()
         state = settings_manager.get_folder_watch_state()
         baseline = float(config.get('baseline_ts') or 0.0)
-        files = await asyncio.to_thread(_candidate_files, root, bool(config.get('recursive')))
+        files = await asyncio.to_thread(_candidate_files_with_stat, root, bool(config.get('recursive')))
+        present_keys = {_key(path) for path, _ in files}
+        for stale_key in list(self._stable):
+            if stale_key not in present_keys:
+                self._stable.pop(stale_key, None)
         queued_this_scan = 0
-        for path in files:
+        for path, stat in files:
             if queued_this_scan >= 10:
                 break
-            try:
-                stat = path.stat()
-            except OSError:
-                continue
             if config.get('existing_files') == 'new_only' and stat.st_mtime <= baseline:
                 continue
             key = _key(path)
@@ -173,7 +180,7 @@ class FolderWatchService:
                 continue
             if now - previous[2] < int(config.get('stable_seconds', 5)):
                 continue
-            if key in self._pending:
+            if key in self._pending_paths:
                 continue
             saved = state.get(key, {})
             if saved.get('size') == fingerprint[0] and saved.get('mtime_ns') == fingerprint[1] and saved.get('status') in {
@@ -245,17 +252,29 @@ class FolderWatchService:
             settings_manager.update_folder_watch_state(_key(path), {**record, 'status': 'failed'})
             raise
         self._pending[task_id] = record
+        self._pending_paths.add(_key(path))
         self._queued_total += 1
         logger.info('folder-watch: queued %s as task=%s output=%s', path, task_id[:8], output_path)
+
+    def _drop_pending(self, task_id: str) -> None:
+        removed = self._pending.pop(task_id, None)
+        if not removed:
+            return
+        removed_key = _key(Path(str(removed['input_path'])))
+        if not any(
+            _key(Path(str(item['input_path']))) == removed_key
+            for item in self._pending.values()
+        ):
+            self._pending_paths.discard(removed_key)
 
     async def _reconcile_pending(self) -> None:
         for task_id, record in list(self._pending.items()):
             try:
-                state = await asyncio.to_thread(lambda: celery_app.AsyncResult(task_id).state)
+                state = await asyncio.to_thread(lambda tid=task_id: celery_app.AsyncResult(tid).state)
             except Exception as exc:
                 logger.debug('folder-watch: task state unavailable %s: %s', task_id[:8], exc)
                 continue
-            if state in {'PENDING', 'RECEIVED', 'STARTED', 'RETRY'}:
+            if state in {'PENDING', 'RECEIVED', 'STARTED', 'PROGRESS', 'RETRY'}:
                 continue
             if state == 'SUCCESS':
                 output = Path(record['output_path'])
@@ -270,11 +289,11 @@ class FolderWatchService:
                     record = {**record, 'status': 'failed', 'error': f'output validation/action failed: {exc}'}
                     settings_manager.update_folder_watch_state(_key(Path(record['input_path'])), record)
                     logger.warning('folder-watch: output validation failed for %s: %s', record['input_path'], exc)
-                self._pending.pop(task_id, None)
+                self._drop_pending(task_id)
             elif state in {'FAILURE', 'REVOKED', 'CANCELED'}:
                 record = {**record, 'status': 'failed', 'error': f'worker state {state}'}
                 settings_manager.update_folder_watch_state(_key(Path(record['input_path'])), record)
-                self._pending.pop(task_id, None)
+                self._drop_pending(task_id)
 
     def _apply_original_behavior(self, source: Path, output: Path) -> None:
         config = settings_manager.get_folder_watch_settings()
@@ -284,7 +303,8 @@ class FolderWatchService:
         elif behavior == 'move' and source.exists():
             destination_root = output.parent / 'processed'
             destination_root.mkdir(parents=True, exist_ok=True)
-            source.rename(_unique_destination(destination_root / source.name))
+            dest = _unique_destination(destination_root / source.name)
+            shutil.move(str(source), str(dest))
 
 
 folder_watch_service = FolderWatchService()

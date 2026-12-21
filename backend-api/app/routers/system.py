@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 
 from shared.subprocess_utils import hidden_process_kwargs
 
@@ -87,6 +88,24 @@ def _working_cpu_encoders(hw_info: dict) -> set[str]:
 @router.get("/healthz")
 async def health():
     return {"ok": True}
+
+
+@router.get("/readyz")
+async def readyz():
+    """Readiness probe that checks Redis connectivity with a 2s timeout."""
+    try:
+        ping = getattr(redis, "ping", None)
+        if callable(ping):
+            ok = await asyncio.wait_for(ping(), timeout=2.0)
+            if not ok:
+                return JSONResponse(status_code=503, content={"ok": False, "detail": "redis unavailable"})
+        else:
+            # LOCAL_RUNTIME=1 uses an in-process Redis shim without ping().
+            await asyncio.wait_for(redis.get("startup:boot_id"), timeout=2.0)
+        return {"ok": True}
+    except Exception as exc:
+        logger.warning("readyz: Redis check failed: %s", exc)
+        return JSONResponse(status_code=503, content={"ok": False, "detail": "redis unavailable"})
 
 
 @router.get("/api/version")
@@ -442,7 +461,7 @@ async def gpu_diagnostics():
     def run_cmd(cmd: list[str], timeout: int = 6):
         try:
             p = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout,
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                 **hidden_process_kwargs(),
             )
             logger.debug(

@@ -50,10 +50,18 @@ def _cleanup_files_sync(protected_paths: set[str] | None = None) -> None:
         if path
     }
 
-    bases = [UPLOADS_DIR, OUTPUTS_DIR]
-    if MEMORY_UPLOADS_DIR not in bases:
-        bases.append(MEMORY_UPLOADS_DIR)
-    for base in bases:
+    bases: list[tuple[Path, float]] = [
+        (UPLOADS_DIR, cutoff_ts),
+        (OUTPUTS_DIR, cutoff_ts),
+    ]
+    if MEMORY_UPLOADS_DIR not in {UPLOADS_DIR, OUTPUTS_DIR}:
+        bases.append((MEMORY_UPLOADS_DIR, cutoff_ts))
+    # Also sweep expired partial uploads inside UPLOADS_DIR/.tmp (>15 min old,
+    # respecting shorter retention windows and active protected paths).
+    tmp_cutoff_ts = max(cutoff_ts, (datetime.now(timezone.utc) - timedelta(minutes=15)).timestamp())
+    bases.append((UPLOADS_DIR / ".tmp", tmp_cutoff_ts))
+
+    for base, base_cutoff_ts in bases:
         if not os.path.isdir(base):
             logger.debug("cleanup: skipping missing dir %s", base)
             continue
@@ -63,8 +71,10 @@ def _cleanup_files_sync(protected_paths: set[str] | None = None) -> None:
             logger.warning("cleanup: failed to list %s: %s", base, e)
             continue
         for name in entries:
-            scanned += 1
             path = os.path.join(base, name)
+            if os.path.isdir(path):
+                continue
+            scanned += 1
             normalized = os.path.normcase(os.path.abspath(path))
             if normalized in protected or any(
                 normalized.startswith(prefix + os.sep) or normalized.startswith(prefix + '.')
@@ -76,7 +86,7 @@ def _cleanup_files_sync(protected_paths: set[str] | None = None) -> None:
                 st = os.stat(path)
             except OSError:
                 continue
-            if st.st_mtime >= cutoff_ts:
+            if st.st_mtime >= base_cutoff_ts:
                 continue
             try:
                 sz = st.st_size
@@ -84,9 +94,9 @@ def _cleanup_files_sync(protected_paths: set[str] | None = None) -> None:
                 removed += 1
                 total_bytes += sz
                 logger.debug("cleanup: removed %s (%d bytes, age=%.1fh)",
-                             path, sz, (cutoff_ts - st.st_mtime) / 3600 + retention)
+                             path, sz, (base_cutoff_ts - st.st_mtime) / 3600 + retention)
             except OSError as e:
-                logger.debug("cleanup: failed to remove %s: %s", path, e)
+                logger.warning("cleanup: failed to remove %s: %s", path, e)
 
     if removed:
         logger.info(
@@ -130,7 +140,10 @@ async def cleanup_files() -> None:
                 if metadata.get(field):
                     protected.add(str(metadata[field]))
     except Exception as exc:
-        logger.debug('cleanup: could not read active job paths: %s', exc)
+        # Fail-closed: never delete files when we cannot verify which paths
+        # belong to active jobs.
+        logger.warning('cleanup: aborting cycle because active job paths could not be read: %s', exc)
+        return
     await asyncio.to_thread(_cleanup_files_sync, protected)
 
 

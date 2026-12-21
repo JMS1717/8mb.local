@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
@@ -505,13 +506,14 @@ def ffprobe(input_path: Path) -> dict:
     cmd = [
         "ffprobe", "-v", "error",
         "-show_entries",
-        "format=duration:stream=index,codec_type,codec_name,bit_rate,width,height,avg_frame_rate,r_frame_rate",
+        "format=duration:stream=index,codec_type,codec_name,bit_rate,width,height,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic,timed_thumbnails",
         "-of", "json",
         str(input_path),
     ]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=30, **hidden_process_kwargs()
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=30, **hidden_process_kwargs()
         )
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("ffprobe timed out while analyzing the upload") from exc
@@ -531,10 +533,20 @@ def ffprobe(input_path: Path) -> dict:
     v_width = None
     v_height = None
     v_fps = None
+    v_codec = None
+    v_field_order = None
+    v_sample_aspect_ratio = None
     video_seen = False
     audio_seen = False
     for s in data.get("streams", []):
-        if s.get("codec_type") == "video":
+        codec_type = s.get("codec_type")
+        if codec_type == "video":
+            disposition = s.get("disposition") or {}
+            if disposition.get("attached_pic") == 1 or disposition.get("timed_thumbnails") == 1:
+                continue
+            if video_seen:
+                continue
+            video_seen = True
             bitrate = _parse_finite_float(s.get("bit_rate"))
             if bitrate is not None and bitrate >= 0:
                 v_bitrate = bitrate / 1000.0
@@ -544,12 +556,16 @@ def ffprobe(input_path: Path) -> dict:
                 v_width = int(width)
             if height is not None and height > 0:
                 v_height = int(height)
-            if not video_seen:
-                v_fps = _parse_fps_fraction(s.get("avg_frame_rate"))
-                if v_fps is None or v_fps <= 0:
-                    v_fps = _parse_fps_fraction(s.get("r_frame_rate"))
-                video_seen = True
-        if s.get("codec_type") == "audio":
+            v_fps = _parse_fps_fraction(s.get("avg_frame_rate"))
+            if v_fps is None or v_fps <= 0:
+                v_fps = _parse_fps_fraction(s.get("r_frame_rate"))
+            raw_codec = s.get("codec_name")
+            v_codec = str(raw_codec).strip() if raw_codec else None
+            raw_field_order = s.get("field_order")
+            v_field_order = str(raw_field_order).strip() if raw_field_order else None
+            raw_sar = s.get("sample_aspect_ratio")
+            v_sample_aspect_ratio = str(raw_sar).strip() if raw_sar else None
+        elif codec_type == "audio":
             audio_seen = True
             bitrate = _parse_finite_float(s.get("bit_rate"))
             if bitrate is not None and bitrate >= 0:
@@ -563,6 +579,9 @@ def ffprobe(input_path: Path) -> dict:
         "width": v_width,
         "height": v_height,
         "video_fps": v_fps,
+        "video_codec": v_codec,
+        "field_order": v_field_order,
+        "sample_aspect_ratio": v_sample_aspect_ratio,
         "has_video": video_seen,
         "has_audio": audio_seen,
     }
@@ -580,11 +599,46 @@ def calc_bitrates(target_mb: float, duration_s: float, audio_kbps: int) -> tuple
 # ---------------------------------------------------------------------------
 # File-name / upload helpers
 # ---------------------------------------------------------------------------
+_INVALID_FILENAME_CHARS_RE = re.compile(r'[\x00-\x1f\x7f<>:"|?*]')
+_WINDOWS_RESERVED_STEMS = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+_MAX_SAFE_FILENAME_LEN = 150
+
+
 def safe_filename(filename: str | None) -> str:
     if not filename:
         return "upload.bin"
-    safe = Path(filename).name
-    return safe or "upload.bin"
+    # Strip both POSIX and Windows directory separators regardless of host OS.
+    base = str(filename).replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = _INVALID_FILENAME_CHARS_RE.sub("", base).rstrip(" .")
+    if not cleaned or cleaned in {".", ".."}:
+        return "upload.bin"
+
+    p = Path(cleaned)
+    stem = p.stem
+    suffix = p.suffix
+    if cleaned.startswith(".") and not suffix:
+        stem = cleaned
+        suffix = ""
+
+    # Prefix Windows reserved device stems (e.g. CON, NUL, COM1.mp4, lpt9.txt).
+    if stem.split(".", 1)[0].upper() in _WINDOWS_RESERVED_STEMS:
+        stem = f"_{stem}"
+
+    max_suffix = max(0, _MAX_SAFE_FILENAME_LEN - 1)
+    if len(suffix) > max_suffix:
+        suffix = suffix[:max_suffix]
+    max_stem = max(1, _MAX_SAFE_FILENAME_LEN - len(suffix))
+    if len(stem) > max_stem:
+        stem = stem[:max_stem].rstrip(" .") or "upload"
+
+    result = f"{stem}{suffix}".rstrip(" .")
+    if not result or result in {".", ".."}:
+        return "upload.bin"
+    return result
 
 
 async def save_upload_file(
@@ -635,7 +689,7 @@ async def save_upload_file(
                         status_code=413,
                         detail=f"File too large. Max size: {MAX_UPLOAD_SIZE_BYTES // (1024 * 1024)}MB",
                     )
-                out.write(chunk)
+                await asyncio.to_thread(out.write, chunk)
     except HTTPException:
         # The file handle must be closed before unlinking on Windows.  Keeping
         # cleanup outside the ``with`` block also guarantees a partial upload
@@ -769,7 +823,7 @@ def get_system_capabilities() -> dict:
         # GPU list even while the worker's NVENC initialization probes passed.
         res = subprocess.run(
             ["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=8,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
             **hidden_process_kwargs(),
         )
         if res.returncode == 0 and res.stdout.strip():
@@ -836,18 +890,28 @@ async def sync_codec_settings_from_tests(timeout_s: int = 60) -> None:
         hw_info: dict = {}
         avail: dict = {}
         deadline = time.time() + max(5, timeout_s)
+        attempt = 0
         while time.time() < deadline:
             try:
-                # This function is already async; keep the blocking Celery
-                # compatibility call off the event loop.  The hardware probe
-                # itself is bounded by the same runtime-aware deadline used
-                # by the API cache.
-                hw_info = await get_hw_info_fresh_async(timeout=HW_INFO_RPC_TIMEOUT_SECONDS) or {}
+                # Avoid firing duplicate force_refresh=True probes: reuse a
+                # populated cache on entry or before each retry.
+                if attempt == 0:
+                    if HW_INFO_CACHE is not None and (time.time() - HW_INFO_CACHE_TS) < HW_INFO_TTL_SECONDS:
+                        hw_info = await get_hw_info_cached_async() or {}
+                    else:
+                        hw_info = await get_hw_info_fresh_async(timeout=HW_INFO_RPC_TIMEOUT_SECONDS) or {}
+                else:
+                    cached = await get_hw_info_cached_async() or {}
+                    if cached.get("available_encoders"):
+                        hw_info = cached
+                    else:
+                        hw_info = await get_hw_info_fresh_async(timeout=HW_INFO_RPC_TIMEOUT_SECONDS) or {}
                 avail = hw_info.get("available_encoders", {}) or {}
                 if avail:
                     break
             except Exception:
                 pass
+            attempt += 1
             await asyncio.sleep(1)
 
         from . import settings_manager as _sm

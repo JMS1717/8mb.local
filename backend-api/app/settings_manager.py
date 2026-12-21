@@ -10,7 +10,9 @@ import math
 import os
 import secrets
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -23,7 +25,17 @@ logger = logging.getLogger(__name__)
 _APP_DATA_DIR = Path(settings.APP_DATA_DIR)
 ENV_FILE = Path(os.getenv("ENV_FILE", str(_APP_DATA_DIR / ".env")))
 SETTINGS_FILE = Path(os.getenv("SETTINGS_FILE", str(_APP_DATA_DIR / "settings.json")))
-_DEFAULT_PRESET = 'p4'
+FOLDER_WATCH_STATE_FILE = Path(
+    os.getenv("FOLDER_WATCH_STATE_FILE", str(_APP_DATA_DIR / "folder_watch_state.json"))
+)
+_DEFAULT_SETTINGS_FILE = SETTINGS_FILE
+_DEFAULT_FOLDER_WATCH_STATE_FILE = FOLDER_WATCH_STATE_FILE
+_SETTINGS_LOCK = threading.RLock()
+_FOLDER_WATCH_STATE_LOCK = threading.RLock()
+_ENV_CACHE_LOCK = threading.Lock()
+_ENV_CACHE_KEY: tuple[str, int, int] | None = None
+_ENV_CACHE_DATA: dict[str, str] | None = None
+_DEFAULT_PRESET = 'p3'
 
 _DEFAULT_SIZE_BUTTONS = [4, 5, 8, 9.7, 19.7, 50, 100]
 _LEGACY_STOCK_SIZE_BUTTONS = [4, 5, 8, 9.7, 20, 50, 100]
@@ -103,26 +115,54 @@ def _is_untouched_legacy_stock(data: Dict[str, Any]) -> bool:
     return data.get('default_preset_managed', True) is not False
 
 
-def _read_settings() -> Dict[str, Any]:
-    """Read JSON settings file (persistent across updates when volume-mounted)."""
-    if not SETTINGS_FILE.exists():
-        return {}
-    try:
-        with SETTINGS_FILE.open('r') as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+@contextmanager
+def _file_lock(target_file: Path):
+    """Serialize read/modify/write operations across processes."""
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    lock_file = target_file.with_name(f".{target_file.name}.lock")
+    with open(lock_file, "a+b") as lock_handle:
+        lock_handle.seek(0, os.SEEK_END)
+        if lock_handle.tell() == 0:
+            lock_handle.write(b"0")
+            lock_handle.flush()
+        lock_handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock_handle.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                import msvcrt
+
+                lock_handle.seek(0)
+                msvcrt.locking(lock_handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
-def _write_settings(data: Dict[str, Any]):
-    """Write JSON settings file safely."""
+def _folder_watch_state_path() -> Path:
+    if FOLDER_WATCH_STATE_FILE != _DEFAULT_FOLDER_WATCH_STATE_FILE:
+        return FOLDER_WATCH_STATE_FILE
+    if SETTINGS_FILE != _DEFAULT_SETTINGS_FILE:
+        return SETTINGS_FILE.parent / "folder_watch_state.json"
+    return FOLDER_WATCH_STATE_FILE
+
+
+def _atomic_write_json(target_file: Path, data: Any) -> None:
     temp_path: Path | None = None
     try:
-        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        target_file.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(
-            mode='w', encoding='utf-8', dir=SETTINGS_FILE.parent,
-            prefix=f'.{SETTINGS_FILE.name}.', suffix='.tmp', delete=False,
+            mode='w', encoding='utf-8', dir=target_file.parent,
+            prefix=f'.{target_file.name}.', suffix='.tmp', delete=False,
         ) as f:
             temp_path = Path(f.name)
             json.dump(data, f, indent=2)
@@ -130,10 +170,10 @@ def _write_settings(data: Dict[str, Any]):
             f.flush()
             os.fsync(f.fileno())
         os.chmod(temp_path, 0o600)
-        os.replace(temp_path, SETTINGS_FILE)
+        os.replace(temp_path, target_file)
         temp_path = None
     except Exception as e:
-        raise RuntimeError(f"Failed to write settings.json: {e}")
+        raise RuntimeError(f"Failed to write {target_file.name}: {e}")
     finally:
         if temp_path is not None:
             try:
@@ -142,9 +182,38 @@ def _write_settings(data: Dict[str, Any]):
                 pass
 
 
-def _ensure_defaults() -> Dict[str, Any]:
+def _read_settings_unlocked() -> Dict[str, Any]:
+    """Read JSON settings file without acquiring locks."""
+    if not SETTINGS_FILE.exists():
+        return {}
+    try:
+        with SETTINGS_FILE.open('r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_settings_unlocked(data: Dict[str, Any]) -> None:
+    """Write JSON settings file atomically without acquiring locks."""
+    _atomic_write_json(SETTINGS_FILE, data)
+
+
+def _read_settings() -> Dict[str, Any]:
+    """Read JSON settings file (persistent across updates when volume-mounted)."""
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        return _read_settings_unlocked()
+
+
+def _write_settings(data: Dict[str, Any]):
+    """Write JSON settings file safely."""
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        _write_settings_unlocked(data)
+
+
+def _ensure_defaults_unlocked() -> Dict[str, Any]:
     """Ensure settings.json exists with sane defaults and return it."""
-    data = _read_settings()
+    data = _read_settings_unlocked()
     changed = False
     created_profiles = False
     legacy_stock_candidate = (
@@ -219,8 +288,14 @@ def _ensure_defaults() -> Dict[str, Any]:
             data['retention_hours'] = 1
         changed = True
     if changed:
-        _write_settings(data)
+        _write_settings_unlocked(data)
     return data
+
+
+def _ensure_defaults() -> Dict[str, Any]:
+    """Ensure settings.json exists with sane defaults and return it."""
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        return _ensure_defaults_unlocked()
 
 
 def _pick_initial_default(profiles: List[Dict[str, Any]]) -> str:
@@ -244,20 +319,42 @@ def _pick_initial_default(profiles: List[Dict[str, Any]]) -> str:
     return 'Default'
 
 
+def invalidate_env_cache() -> None:
+    """Clear the cached .env parse result."""
+    global _ENV_CACHE_KEY, _ENV_CACHE_DATA
+    with _ENV_CACHE_LOCK:
+        _ENV_CACHE_KEY = None
+        _ENV_CACHE_DATA = None
+
+
 def read_env_file() -> dict:
-    """Read current .env file and return as dict"""
+    """Read current .env file and return as dict, cached by (path, mtime_ns, size)."""
+    global _ENV_CACHE_KEY, _ENV_CACHE_DATA
     if not ENV_FILE.exists():
+        invalidate_env_cache()
         return {}
-    
+
     # Check if it's a directory (common Docker mount issue)
     if ENV_FILE.is_dir():
+        invalidate_env_cache()
         logger.warning(f"WARNING: {ENV_FILE} is a directory, not a file. Falling back to environment variables only.")
         logger.warning("To fix: Remove the directory and mount a proper .env file, or don't mount .env at all.")
         return {}
-    
-    env_vars = {}
+
     try:
-        with open(ENV_FILE, 'r') as f:
+        st = ENV_FILE.stat()
+        cache_key = (str(ENV_FILE), st.st_mtime_ns, st.st_size)
+    except OSError:
+        invalidate_env_cache()
+        return {}
+
+    with _ENV_CACHE_LOCK:
+        if _ENV_CACHE_KEY == cache_key and _ENV_CACHE_DATA is not None:
+            return dict(_ENV_CACHE_DATA)
+
+    env_vars: dict[str, str] = {}
+    try:
+        with open(ENV_FILE, 'r', encoding='utf-8') as f:
             for line in f:
                 line = line.strip()
                 if line and not line.startswith('#') and '=' in line:
@@ -266,24 +363,29 @@ def read_env_file() -> dict:
     except Exception as e:
         logger.warning(f"WARNING: Failed to read {ENV_FILE}: {e}")
         return {}
-    
+
+    with _ENV_CACHE_LOCK:
+        _ENV_CACHE_KEY = cache_key
+        _ENV_CACHE_DATA = dict(env_vars)
+
     return env_vars
 
 
 def write_env_file(env_vars: dict):
-    """Write env vars to .env file"""
+    """Write env vars to .env file and immediately invalidate cache."""
     # Check if it's a directory (common Docker mount issue)
     if ENV_FILE.exists() and ENV_FILE.is_dir():
         raise RuntimeError(f"{ENV_FILE} is a directory. Cannot write settings. Remove the directory or fix your Docker mount.")
-    
+
     # Create parent directory if needed
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
-    
+
     try:
-        with open(ENV_FILE, 'w') as f:
+        with open(ENV_FILE, 'w', encoding='utf-8') as f:
             for key, value in env_vars.items():
                 f.write(f"{key}={value}\n")
         os.chmod(ENV_FILE, 0o600)
+        invalidate_env_cache()
     except Exception as e:
         # Gracefully handle read-only filesystems or permission issues when .env is mounted :ro
         msg = str(e)
@@ -426,37 +528,38 @@ def update_default_presets(
     tune: str,
 ):
     """Update the current default preset profile's values in settings.json."""
-    data = _ensure_defaults()
-    default_name = data.get('default_preset', 'Custom Default')
-    existing_profile = next(
-        (p for p in data.get('preset_profiles', []) if p.get('name') == default_name),
-        None,
-    )
-    new_values = {
-        'name': default_name,
-        'target_mb': float(target_mb),
-        'video_codec': video_codec,
-        'audio_codec': audio_codec,
-        'preset': preset,
-        'audio_kbps': int(audio_kbps),
-        'container': container,
-        'tune': tune,
-    }
-    # This form does not expose the profile frame-rate control. Preserve a cap
-    # previously saved through the profile editor instead of silently erasing it.
-    if existing_profile and 'max_output_fps' in existing_profile:
-        new_values['max_output_fps'] = existing_profile['max_output_fps']
-    replaced = False
-    for i, p in enumerate(data['preset_profiles']):
-        if p.get('name') == default_name:
-            data['preset_profiles'][i] = new_values
-            replaced = True
-            break
-    if not replaced:
-        data['preset_profiles'].append(new_values)
-        data['default_preset'] = default_name
-    data['default_preset_managed'] = False
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        default_name = data.get('default_preset', 'Custom Default')
+        existing_profile = next(
+            (p for p in data.get('preset_profiles', []) if p.get('name') == default_name),
+            None,
+        )
+        new_values = {
+            'name': default_name,
+            'target_mb': float(target_mb),
+            'video_codec': video_codec,
+            'audio_codec': audio_codec,
+            'preset': preset,
+            'audio_kbps': int(audio_kbps),
+            'container': container,
+            'tune': tune,
+        }
+        # This form does not expose the profile frame-rate control. Preserve a cap
+        # previously saved through the profile editor instead of silently erasing it.
+        if existing_profile and 'max_output_fps' in existing_profile:
+            new_values['max_output_fps'] = existing_profile['max_output_fps']
+        replaced = False
+        for i, p in enumerate(data['preset_profiles']):
+            if p.get('name') == default_name:
+                data['preset_profiles'][i] = new_values
+                replaced = True
+                break
+        if not replaced:
+            data['preset_profiles'].append(new_values)
+            data['default_preset'] = default_name
+        data['default_preset_managed'] = False
+        _write_settings_unlocked(data)
 
 
 def get_codec_visibility_settings() -> dict:
@@ -490,8 +593,6 @@ def get_codec_visibility_settings() -> dict:
 
 def update_codec_visibility_settings(settings: dict):
     """Update codec visibility in settings.json."""
-    data = _ensure_defaults()
-    vis = data.get('codec_visibility', {})
     valid_keys = {
         'h264_nvenc', 'hevc_nvenc', 'av1_nvenc',
         'h264_qsv', 'hevc_qsv', 'av1_qsv',
@@ -501,18 +602,21 @@ def update_codec_visibility_settings(settings: dict):
         'h264_videotoolbox', 'hevc_videotoolbox',
         'libx264', 'libx265', 'libsvtav1', 'libaom_av1',
     }
-    candidate = {
-        key: bool(settings[key]) if key in settings else bool(vis.get(key, True))
-        for key in valid_keys
-    }
-    if not any(candidate[key] for key in ('libx264', 'libx265', 'libsvtav1')):
-        raise ValueError('At least one CPU codec must remain enabled')
-    for k in valid_keys:
-        if k in settings:
-            vis[k] = bool(settings[k])
-    data['codec_visibility'] = vis
-    logger.debug("update_codec_visibility_settings: stored=%s", vis)
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        vis = data.get('codec_visibility', {})
+        candidate = {
+            key: bool(settings[key]) if key in settings else bool(vis.get(key, True))
+            for key in valid_keys
+        }
+        if not any(candidate[key] for key in ('libx264', 'libx265', 'libsvtav1')):
+            raise ValueError('At least one CPU codec must remain enabled')
+        for k in valid_keys:
+            if k in settings:
+                vis[k] = bool(settings[k])
+        data['codec_visibility'] = vis
+        logger.debug("update_codec_visibility_settings: stored=%s", vis)
+        _write_settings_unlocked(data)
 
 
 def get_history_enabled() -> bool:
@@ -542,11 +646,12 @@ def update_size_buttons(buttons: List[float]):
         raise ValueError("buttons must be a non-empty list of numbers")
     if not all(math.isfinite(float(x)) and 0 < float(x) <= 51200 for x in buttons):
         raise ValueError("size buttons must be finite values between 0 and 51200 MB")
-    data = _ensure_defaults()
     # dedupe & sort ascending
     cleaned = sorted({round(float(x), 2) for x in buttons})
-    data['size_buttons'] = list(cleaned)
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        data['size_buttons'] = list(cleaned)
+        _write_settings_unlocked(data)
 
 
 def get_preset_profiles() -> Dict[str, Any]:
@@ -554,15 +659,18 @@ def get_preset_profiles() -> Dict[str, Any]:
     return { 'profiles': data.get('preset_profiles', []), 'default': data.get('default_preset') }
 
 
-def get_folder_watch_settings() -> dict[str, Any]:
-    """Return the persisted folder-watch configuration without runtime state."""
-    data = _ensure_defaults()
+def _extract_folder_watch_settings(data: Dict[str, Any]) -> dict[str, Any]:
     stored = data.get('folder_watch', {})
     if not isinstance(stored, dict):
         stored = {}
     result = dict(_FOLDER_WATCH_DEFAULTS)
     result.update({k: v for k, v in stored.items() if k in result})
     return result
+
+
+def get_folder_watch_settings() -> dict[str, Any]:
+    """Return the persisted folder-watch configuration without runtime state."""
+    return _extract_folder_watch_settings(_ensure_defaults())
 
 
 def update_folder_watch_settings(values: dict[str, Any]) -> dict[str, Any]:
@@ -573,130 +681,167 @@ def update_folder_watch_settings(values: dict[str, Any]) -> dict[str, Any]:
     feature is enabled, so a disabled configuration can be prepared before a
     mounted folder exists.
     """
-    data = _ensure_defaults()
-    current = get_folder_watch_settings()
-    merged = dict(current)
-    merged.update({k: values[k] for k in _FOLDER_WATCH_DEFAULTS if k in values})
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        current = _extract_folder_watch_settings(data)
+        merged = dict(current)
+        merged.update({k: values[k] for k in _FOLDER_WATCH_DEFAULTS if k in values})
 
-    merged['enabled'] = bool(merged['enabled'])
-    merged['input_folder'] = str(merged.get('input_folder') or '').strip()
-    merged['output_folder'] = str(merged.get('output_folder') or '').strip()
-    merged['profile'] = str(merged['profile']).strip() if merged.get('profile') else None
-    merged['output_mode'] = str(merged.get('output_mode', 'same_folder'))
-    merged['original_behavior'] = str(merged.get('original_behavior', 'keep'))
-    merged['existing_files'] = str(merged.get('existing_files', 'new_only'))
-    merged['recursive'] = bool(merged.get('recursive', False))
+        merged['enabled'] = bool(merged['enabled'])
+        merged['input_folder'] = str(merged.get('input_folder') or '').strip()
+        merged['output_folder'] = str(merged.get('output_folder') or '').strip()
+        merged['profile'] = str(merged['profile']).strip() if merged.get('profile') else None
+        merged['output_mode'] = str(merged.get('output_mode', 'same_folder'))
+        merged['original_behavior'] = str(merged.get('original_behavior', 'keep'))
+        merged['existing_files'] = str(merged.get('existing_files', 'new_only'))
+        merged['recursive'] = bool(merged.get('recursive', False))
+        try:
+            merged['stable_seconds'] = int(merged.get('stable_seconds', 5))
+            merged['poll_interval_seconds'] = int(merged.get('poll_interval_seconds', 5))
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Folder Watch timing values must be integers') from exc
+
+        if merged['output_mode'] not in {'same_folder', 'specific_folder'}:
+            raise ValueError('output_mode must be same_folder or specific_folder')
+        if merged['original_behavior'] not in {'keep', 'delete', 'move'}:
+            raise ValueError('original_behavior must be keep, delete, or move')
+        if merged['existing_files'] not in {'new_only', 'process_existing'}:
+            raise ValueError('existing_files must be new_only or process_existing')
+        if not 2 <= merged['stable_seconds'] <= 60:
+            raise ValueError('stable_seconds must be between 2 and 60')
+        if not 2 <= merged['poll_interval_seconds'] <= 300:
+            raise ValueError('poll_interval_seconds must be between 2 and 300')
+
+        profile_names = {p.get('name') for p in data.get('preset_profiles', [])}
+        if merged['profile'] is not None and merged['profile'] not in profile_names:
+            raise ValueError('Folder Watch profile was not found')
+
+        if merged['enabled']:
+            input_path = Path(merged['input_folder']).expanduser()
+            if not input_path.is_absolute() or not input_path.is_dir() or not os.access(input_path, os.R_OK):
+                raise ValueError('Folder Watch input_folder must be an existing readable absolute directory')
+            if merged['output_mode'] == 'specific_folder':
+                output_path = Path(merged['output_folder']).expanduser()
+                if not output_path.is_absolute() or not output_path.is_dir() or not os.access(output_path, os.W_OK):
+                    raise ValueError('Folder Watch output_folder must be an existing writable absolute directory')
+
+        old_input = str(current.get('input_folder') or '')
+        old_enabled = bool(current.get('enabled'))
+        if merged['enabled'] and merged['existing_files'] == 'new_only' and (
+            not old_enabled or old_input != merged['input_folder']
+        ):
+            merged['baseline_ts'] = time.time()
+        elif not merged['enabled']:
+            merged['baseline_ts'] = float(current.get('baseline_ts') or 0.0)
+        else:
+            merged['baseline_ts'] = float(current.get('baseline_ts') or 0.0)
+
+        data['folder_watch'] = merged
+        _write_settings_unlocked(data)
+        return dict(merged)
+
+
+def _read_folder_watch_state_unlocked(state_file: Path) -> dict[str, dict[str, Any]]:
+    if not state_file.exists():
+        return {}
     try:
-        merged['stable_seconds'] = int(merged.get('stable_seconds', 5))
-        merged['poll_interval_seconds'] = int(merged.get('poll_interval_seconds', 5))
-    except (TypeError, ValueError) as exc:
-        raise ValueError('Folder Watch timing values must be integers') from exc
+        with state_file.open('r', encoding='utf-8') as f:
+            raw = json.load(f)
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
 
-    if merged['output_mode'] not in {'same_folder', 'specific_folder'}:
-        raise ValueError('output_mode must be same_folder or specific_folder')
-    if merged['original_behavior'] not in {'keep', 'delete', 'move'}:
-        raise ValueError('original_behavior must be keep, delete, or move')
-    if merged['existing_files'] not in {'new_only', 'process_existing'}:
-        raise ValueError('existing_files must be new_only or process_existing')
-    if not 2 <= merged['stable_seconds'] <= 60:
-        raise ValueError('stable_seconds must be between 2 and 60')
-    if not 2 <= merged['poll_interval_seconds'] <= 300:
-        raise ValueError('poll_interval_seconds must be between 2 and 300')
 
-    profile_names = {p.get('name') for p in data.get('preset_profiles', [])}
-    if merged['profile'] is not None and merged['profile'] not in profile_names:
-        raise ValueError('Folder Watch profile was not found')
-
-    if merged['enabled']:
-        input_path = Path(merged['input_folder']).expanduser()
-        if not input_path.is_absolute() or not input_path.is_dir() or not os.access(input_path, os.R_OK):
-            raise ValueError('Folder Watch input_folder must be an existing readable absolute directory')
-        if merged['output_mode'] == 'specific_folder':
-            output_path = Path(merged['output_folder']).expanduser()
-            if not output_path.is_absolute() or not output_path.is_dir() or not os.access(output_path, os.W_OK):
-                raise ValueError('Folder Watch output_folder must be an existing writable absolute directory')
-
-    old_input = str(current.get('input_folder') or '')
-    old_enabled = bool(current.get('enabled'))
-    if merged['enabled'] and merged['existing_files'] == 'new_only' and (
-        not old_enabled or old_input != merged['input_folder']
-    ):
-        merged['baseline_ts'] = time.time()
-    elif not merged['enabled']:
-        merged['baseline_ts'] = float(current.get('baseline_ts') or 0.0)
-    else:
-        merged['baseline_ts'] = float(current.get('baseline_ts') or 0.0)
-
-    data['folder_watch'] = merged
-    _write_settings(data)
-    return dict(merged)
+def _migrate_legacy_folder_watch_state(state_file: Path) -> dict[str, dict[str, Any]] | None:
+    """Move legacy folder_watch_state out of settings.json into its own file."""
+    legacy: dict[str, dict[str, Any]] | None = None
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _read_settings_unlocked()
+        if 'folder_watch_state' not in data:
+            return None
+        raw = data.pop('folder_watch_state', None)
+        if isinstance(raw, dict):
+            legacy = dict(raw)
+        _write_settings_unlocked(data)
+    if legacy:
+        existing = _read_folder_watch_state_unlocked(state_file)
+        merged = {**legacy, **existing}
+        _atomic_write_json(state_file, merged)
+        return merged
+    return None
 
 
 def get_folder_watch_state() -> dict[str, dict[str, Any]]:
-    data = _ensure_defaults()
-    state = data.get('folder_watch_state', {})
-    return dict(state) if isinstance(state, dict) else {}
+    state_file = _folder_watch_state_path()
+    with _FOLDER_WATCH_STATE_LOCK, _file_lock(state_file):
+        migrated = _migrate_legacy_folder_watch_state(state_file)
+        if migrated is not None:
+            return migrated
+        return dict(_read_folder_watch_state_unlocked(state_file))
 
 
 def update_folder_watch_state(path: str, record: dict[str, Any]) -> None:
-    """Persist a bounded per-file state map used for exactly-once discovery."""
-    data = _ensure_defaults()
-    state = data.get('folder_watch_state', {})
-    if not isinstance(state, dict):
-        state = {}
-    state[str(path)] = {**record, 'updated_at': time.time()}
-    if len(state) > 1000:
-        oldest = sorted(state.items(), key=lambda item: float(item[1].get('updated_at', 0)))
-        for old_path, _ in oldest[:len(state) - 1000]:
-            state.pop(old_path, None)
-    data['folder_watch_state'] = state
-    _write_settings(data)
+    """Persist a bounded per-file state map in folder_watch_state.json."""
+    state_file = _folder_watch_state_path()
+    with _FOLDER_WATCH_STATE_LOCK, _file_lock(state_file):
+        migrated = _migrate_legacy_folder_watch_state(state_file)
+        state = migrated if migrated is not None else _read_folder_watch_state_unlocked(state_file)
+        state[str(path)] = {**record, 'updated_at': time.time()}
+        if len(state) > 1000:
+            oldest = sorted(state.items(), key=lambda item: float(item[1].get('updated_at', 0)))
+            for old_path, _ in oldest[:len(state) - 1000]:
+                state.pop(old_path, None)
+        _atomic_write_json(state_file, state)
 
 
 def set_default_preset(name: str):
-    data = _ensure_defaults()
-    names = {p.get('name') for p in data.get('preset_profiles', [])}
-    if name not in names:
-        raise ValueError("preset not found")
-    data['default_preset'] = name
-    data['default_preset_managed'] = False
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        names = {p.get('name') for p in data.get('preset_profiles', [])}
+        if name not in names:
+            raise ValueError("preset not found")
+        data['default_preset'] = name
+        data['default_preset_managed'] = False
+        _write_settings_unlocked(data)
 
 
 def add_preset_profile(profile: Dict[str, Any]):
     required = {'name','target_mb','video_codec','audio_codec','preset','audio_kbps','container','tune'}
     if not required.issubset(profile.keys()):
         raise ValueError("missing fields in preset profile")
-    data = _ensure_defaults()
-    # prevent duplicate names
-    if any(p.get('name') == profile['name'] for p in data['preset_profiles']):
-        raise ValueError("preset name already exists")
-    data['preset_profiles'].append(profile)
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        # prevent duplicate names
+        if any(p.get('name') == profile['name'] for p in data['preset_profiles']):
+            raise ValueError("preset name already exists")
+        data['preset_profiles'].append(profile)
+        _write_settings_unlocked(data)
 
 
 def update_preset_profile(name: str, updates: Dict[str, Any]):
-    data = _ensure_defaults()
-    for i, p in enumerate(data['preset_profiles']):
-        if p.get('name') == name:
-            data['preset_profiles'][i] = { **p, **{k:v for k,v in updates.items() if k != 'name'} }
-            if data.get('default_preset') == name:
-                data['default_preset_managed'] = False
-            _write_settings(data)
-            return
-    raise ValueError("preset not found")
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        for i, p in enumerate(data['preset_profiles']):
+            if p.get('name') == name:
+                data['preset_profiles'][i] = { **p, **{k:v for k,v in updates.items() if k != 'name'} }
+                if data.get('default_preset') == name:
+                    data['default_preset_managed'] = False
+                _write_settings_unlocked(data)
+                return
+        raise ValueError("preset not found")
 
 
 def delete_preset_profile(name: str):
-    data = _ensure_defaults()
-    before = len(data['preset_profiles'])
-    data['preset_profiles'] = [p for p in data['preset_profiles'] if p.get('name') != name]
-    if len(data['preset_profiles']) == before:
-        raise ValueError("preset not found")
-    # if default removed, reset to first if exists
-    if data.get('default_preset') == name:
-        data['default_preset'] = data['preset_profiles'][0]['name'] if data['preset_profiles'] else None
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        before = len(data['preset_profiles'])
+        data['preset_profiles'] = [p for p in data['preset_profiles'] if p.get('name') != name]
+        if len(data['preset_profiles']) == before:
+            raise ValueError("preset not found")
+        # if default removed, reset to first if exists
+        if data.get('default_preset') == name:
+            data['default_preset'] = data['preset_profiles'][0]['name'] if data['preset_profiles'] else None
+        _write_settings_unlocked(data)
 
 
 def get_retention_hours() -> int:
@@ -710,9 +855,10 @@ def get_retention_hours() -> int:
 def update_retention_hours(hours: int):
     if hours < 0:
         raise ValueError("retention hours must be >= 0")
-    data = _ensure_defaults()
-    data['retention_hours'] = int(hours)
-    _write_settings(data)
+    with _SETTINGS_LOCK, _file_lock(SETTINGS_FILE):
+        data = _ensure_defaults_unlocked()
+        data['retention_hours'] = int(hours)
+        _write_settings_unlocked(data)
 
 
 def get_worker_concurrency() -> int:

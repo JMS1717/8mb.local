@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from ..auth import basic_auth
 from .. import settings_manager
@@ -192,12 +192,16 @@ async def update_history_settings(
 
 
 @router.get("/api/history")
-async def get_history(limit: int = 50, _auth=Depends(basic_auth)):
+async def get_history(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    _auth=Depends(basic_auth),
+):
     """Get compression history"""
     if not settings_manager.get_history_enabled():
         return {"entries": [], "enabled": False}
-    
-    entries = history_manager.get_history(limit=limit)
+
+    entries = history_manager.get_history(limit=limit, offset=offset)
     return {"entries": entries, "enabled": True}
 
 

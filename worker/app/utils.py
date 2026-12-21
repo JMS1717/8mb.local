@@ -166,22 +166,7 @@ def infer_rotation_quicktime_landscape_storage(
     coded_w: Optional[int],
     coded_h: Optional[int],
 ) -> int:
-    """
-    Last-resort heuristic: iPhone/MOV often stores portrait as 1920×1080 with a QuickTime brand
-    but rotation metadata is missing from a short ffprobe. If container looks QuickTime-ish and
-    dimensions match common phone landscape-raster portrait storage, assume 90° display rotation.
-    """
-    if not format_tags or not coded_w or not coded_h:
-        return 0
-    if coded_w <= coded_h:
-        return 0
-    if (coded_w, coded_h) not in ((1920, 1080), (1280, 720)):
-        return 0
-    mb = str(format_tags.get("major_brand", "") or "").lower()
-    cb = str(format_tags.get("compatible_brands", "") or "").lower()
-    # qt / isom variants common for phone camera; avoid bare isom-only (too generic)
-    if "qt" in mb or "qt" in cb or "apple" in mb or "apple" in cb:
-        return 90
+    """Deprecated heuristic retained as a no-op so landscape .mov files stay landscape."""
     return 0
 
 
@@ -189,11 +174,17 @@ def infer_rotation_from_display_aspect_ratio(
     coded_w: Optional[int],
     coded_h: Optional[int],
     dar_str: Optional[str],
+    sar_str: Optional[str] = None,
 ) -> int:
     """
     When rotate metadata is missing, infer 90° if coded storage is landscape but DAR is portrait
-    (or vice versa). Common for phone MP4/MOV where only the container DAR reflects intended display.
+    (or vice versa). Guarded on square-pixel SAR (None, "", "1:1", or "0:1") so anamorphic
+    videos are never mistakenly rotated.
     """
+    if sar_str is not None:
+        sar_norm = str(sar_str).strip().replace(" ", "")
+        if sar_norm not in ("", "1:1", "0:1"):
+            return 0
     if not coded_w or not coded_h or not dar_str or ":" not in dar_str:
         return 0
     s = dar_str.strip().replace(" ", "")
@@ -257,7 +248,8 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
     ]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, env=get_gpu_env(), timeout=45,
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=get_gpu_env(), timeout=45,
             **hidden_process_kwargs(),
         )
     except subprocess.TimeoutExpired as exc:
@@ -272,7 +264,8 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
         ]
         try:
             proc = subprocess.run(
-                cmd_fb, capture_output=True, text=True, env=get_gpu_env(), timeout=30,
+                cmd_fb, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=get_gpu_env(), timeout=30,
                 **hidden_process_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:
@@ -308,77 +301,81 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
     v_color_primaries: Optional[str] = None
     v_color_range: Optional[str] = None
     v_bits_per_raw_sample: Optional[int] = None
+    v_field_order: Optional[str] = None
     display_aspect_ratio: Optional[str] = None
+    sample_aspect_ratio: Optional[str] = None
+    audio_codec: Optional[str] = None
+    audio_channels: Optional[int] = None
+    audio_sample_rate: Optional[int] = None
     has_audio = False
     has_video = False
     rotation_degrees = 0
     video_seen = False
+    audio_seen = False
     for s in data.get("streams", []):
-        if s.get("codec_type") == "video":
+        if not isinstance(s, dict):
+            continue
+        stype = s.get("codec_type")
+        if stype == "video":
+            disposition = s.get("disposition") or {}
+            if disposition.get("attached_pic") == 1 or disposition.get("timed_thumbnails") == 1:
+                continue
+            if video_seen:
+                continue
+            has_video = True
+            video_seen = True
             bitrate = _parse_finite_float(s.get("bit_rate"))
             if bitrate is not None and bitrate >= 0:
                 v_bitrate = bitrate / 1000.0
             v_codec = s.get("codec_name")
-            if not v_pix_fmt:
-                v_pix_fmt = s.get("pix_fmt")
-            if not v_profile:
-                v_profile = s.get("profile")
-            if not v_color_space:
-                v_color_space = s.get("color_space")
-            if not v_color_transfer:
-                v_color_transfer = s.get("color_transfer")
-            if not v_color_primaries:
-                v_color_primaries = s.get("color_primaries")
-            if not v_color_range:
-                v_color_range = s.get("color_range")
-            if v_bits_per_raw_sample is None:
-                parsed_bits_raw = _parse_finite_float(s.get("bits_per_raw_sample"))
-                if (
-                    parsed_bits_raw is not None
-                    and parsed_bits_raw.is_integer()
-                    and 1 <= parsed_bits_raw <= 64
-                ):
-                    v_bits_per_raw_sample = int(parsed_bits_raw)
-            width = _parse_media_dimension(s.get("width"))
-            height = _parse_media_dimension(s.get("height"))
-            if width is not None:
-                v_width = width
-            if height is not None:
-                v_height = height
-        if s.get("codec_type") == "video":
-            has_video = True
-            # For some inputs, bit_rate may be missing on the stream; keep codec/size discovery regardless
-            if s.get("codec_name") and not v_codec:
-                v_codec = s.get("codec_name")
-            width = _parse_media_dimension(s.get("width"))
-            height = _parse_media_dimension(s.get("height"))
-            if width is not None and not v_width:
-                v_width = width
-            if height is not None and not v_height:
-                v_height = height
-            if not video_seen:
-                rotation_degrees = parse_stream_rotation_degrees(s, format_tags)
-                dar = s.get("display_aspect_ratio")
-                if isinstance(dar, str) and dar.strip():
-                    display_aspect_ratio = _normalize_aspect_ratio(dar)
-                v_fps = parse_fps_fraction(s.get("avg_frame_rate"))
-                if v_fps is None or v_fps <= 0:
-                    v_fps = parse_fps_fraction(s.get("r_frame_rate"))
-                video_seen = True
-        if s.get("codec_type") == "audio":
+            v_pix_fmt = s.get("pix_fmt")
+            v_profile = s.get("profile")
+            v_color_space = s.get("color_space")
+            v_color_transfer = s.get("color_transfer")
+            v_color_primaries = s.get("color_primaries")
+            v_color_range = s.get("color_range")
+            v_field_order = s.get("field_order")
+            parsed_bits_raw = _parse_finite_float(s.get("bits_per_raw_sample"))
+            if (
+                parsed_bits_raw is not None
+                and parsed_bits_raw.is_integer()
+                and 1 <= parsed_bits_raw <= 64
+            ):
+                v_bits_per_raw_sample = int(parsed_bits_raw)
+            v_width = _parse_media_dimension(s.get("width"))
+            v_height = _parse_media_dimension(s.get("height"))
+            rotation_degrees = parse_stream_rotation_degrees(s, format_tags)
+            dar = s.get("display_aspect_ratio")
+            if isinstance(dar, str) and dar.strip():
+                display_aspect_ratio = _normalize_aspect_ratio(dar)
+            sar = s.get("sample_aspect_ratio")
+            if isinstance(sar, str) and sar.strip():
+                sample_aspect_ratio = _normalize_aspect_ratio(sar)
+            v_fps = parse_fps_fraction(s.get("avg_frame_rate"))
+            if v_fps is None or v_fps <= 0:
+                v_fps = parse_fps_fraction(s.get("r_frame_rate"))
+        elif stype == "audio":
+            if audio_seen:
+                continue
             has_audio = True
+            audio_seen = True
+            audio_codec = s.get("codec_name")
+            parsed_ch = _parse_finite_float(s.get("channels"))
+            if parsed_ch is not None and parsed_ch.is_integer() and 1 <= parsed_ch <= 64:
+                audio_channels = int(parsed_ch)
+            parsed_sr = _parse_finite_float(s.get("sample_rate"))
+            if parsed_sr is not None and parsed_sr > 0:
+                audio_sample_rate = int(parsed_sr)
             # Bitrate on audio stream can be missing (VBR); only set when present
             bitrate = _parse_finite_float(s.get("bit_rate"))
             if bitrate is not None and bitrate >= 0:
                 a_bitrate = bitrate / 1000.0
     if rotation_degrees == 0:
-        inferred = infer_rotation_from_display_aspect_ratio(v_width, v_height, display_aspect_ratio)
+        inferred = infer_rotation_from_display_aspect_ratio(
+            v_width, v_height, display_aspect_ratio, sample_aspect_ratio
+        )
         if inferred:
             rotation_degrees = inferred
-    if rotation_degrees == 0:
-        inferred_qt = infer_rotation_quicktime_landscape_storage(format_tags, v_width, v_height)
-        if inferred_qt:
-            rotation_degrees = inferred_qt
     if not has_video and not (allow_audio_only and has_audio):
         raise RuntimeError("Input has no usable video stream")
     disp_w, disp_h = coded_to_display_dimensions(v_width, v_height, rotation_degrees)
@@ -386,6 +383,9 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
         "duration": duration,
         "video_bitrate_kbps": v_bitrate,
         "audio_bitrate_kbps": a_bitrate,
+        "audio_codec": audio_codec,
+        "audio_channels": audio_channels,
+        "audio_sample_rate": audio_sample_rate,
         "video_codec": v_codec,
         "video_pix_fmt": v_pix_fmt,
         "video_profile": v_profile,
@@ -394,11 +394,13 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
         "video_color_primaries": v_color_primaries,
         "video_color_range": v_color_range,
         "video_bits_per_raw_sample": v_bits_per_raw_sample,
+        "field_order": v_field_order,
         "width": v_width,
         "height": v_height,
         "display_width": disp_w,
         "display_height": disp_h,
         "display_aspect_ratio": display_aspect_ratio,
+        "sample_aspect_ratio": sample_aspect_ratio,
         "rotation_degrees": rotation_degrees,
         "video_fps": v_fps,
         "has_audio": has_audio,
@@ -406,10 +408,26 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
     }
 
 
-def calc_bitrates(target_mb: float, duration_s: float, audio_kbps: int) -> tuple[float, float]:
-    """Compute total and video bitrates (kbps) to fit target size given duration and fixed audio bitrate."""
-    if duration_s <= 0:
+def calc_bitrates(
+    target_mb: float,
+    duration_s: float,
+    audio_kbps: int,
+    *,
+    mux_overhead: float = 0.025,
+    fixed_overhead_bytes: int = 65536,
+    min_video_kbps: float = 48.0,
+) -> tuple[float, float]:
+    """Compute total and video bitrates (kbps) to fit target size given duration and audio bitrate.
+
+    Accounts for container muxing overhead (fractional + fixed header floor)
+    and clamps ``video_kbps`` to at least ``min_video_kbps`` so callers never
+    emit ``-b:v 0k`` (which disables rate control on NVENC).
+    """
+    if duration_s <= 0 or target_mb <= 0:
         return 0.0, 0.0
-    total_kbps = (target_mb * 8192.0) / duration_s
-    video_kbps = max(total_kbps - float(audio_kbps), 0.0)
+    target_bytes = float(target_mb) * 1024.0 * 1024.0
+    usable_bytes = max(0.0, target_bytes * (1.0 - max(0.0, mux_overhead)) - max(0, fixed_overhead_bytes))
+    # FFmpeg interprets "-b:v Xk" as decimal kilobits/sec (1000 bits/s).
+    total_kbps = (usable_bytes * 8.0) / (duration_s * 1000.0)
+    video_kbps = max(total_kbps - float(max(0, audio_kbps)), float(min_video_kbps))
     return total_kbps, video_kbps

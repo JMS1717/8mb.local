@@ -8,8 +8,8 @@ services:
       context: .
       dockerfile: Dockerfile.arm64
       args:
-        BUILD_VERSION: "${APP_VERSION:-143.0.0.0}"
-    image: jms1717/8mblocal:arm64
+        BUILD_VERSION: "${APP_VERSION:-144.0.0.0}"
+    image: jms1717/8mblocal:latest
     ports:
       - "8001:8001"
     shm_size: "${MEDIA_SHM_SIZE:-10g}"
@@ -28,10 +28,12 @@ services:
       - ENV_FILE=/app/.env
       - SETTINGS_FILE=/app/state/settings.json
       - HISTORY_FILE=/app/state/history.json
+      - TMPDIR=/app/uploads/.tmp
       - MEDIA_STORAGE=${MEDIA_STORAGE:-auto}
       - MEDIA_MEMORY_LIMIT_GB=${MEDIA_MEMORY_LIMIT_GB:-10}
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-auto}
       - VAAPI_DEVICE=${VAAPI_DEVICE:-}
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all}
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility}
+    stop_grace_period: 35s
     restart: unless-stopped

@@ -10,6 +10,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.media3.common.util.UnstableApi
@@ -19,19 +20,24 @@ import com.jms1717.eightmblocal.history.HistoryDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @UnstableApi
 class CompressionService : Service(), CompressionListener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var engine: CompressionEngine? = null
+    private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var request: CompressionRequest
     private var mediaStoreOutput = false
+    private var finished = false
 
     override fun onCreate() {
         super.onCreate()
         val channel = NotificationChannel(CHANNEL_ID, "Video compression", NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        sweepStaleTempFiles()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -42,9 +48,13 @@ class CompressionService : Service(), CompressionListener {
         val input = intent?.getStringExtra(EXTRA_INPUT)?.let(Uri::parse)
         val output = intent?.getStringExtra(EXTRA_OUTPUT)?.let(Uri::parse)
         if (input == null || output == null) {
-            stopSelf()
+            enterForeground(notification(0, "Invalid compression request"))
+            finished = true
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
             return START_NOT_STICKY
         }
+        finished = false
         request = CompressionRequest(
             inputUri = input,
             outputUri = output,
@@ -65,25 +75,24 @@ class CompressionService : Service(), CompressionListener {
             trimEndMs = intent.getLongExtra(EXTRA_TRIM_END_MS, -1L).takeIf { it >= 0 },
         )
         mediaStoreOutput = intent.getBooleanExtra(EXTRA_MEDIASTORE_OUTPUT, false)
-        val foregroundType = if (Build.VERSION.SDK_INT >= 35) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-        }
-        if (Build.VERSION.SDK_INT >= 29) {
-            // ServiceCompat currently masks the API 35 media-processing bit to
-            // "none", which Android 16 rejects. Call the platform API directly.
-            startForeground(
-                NOTIFICATION_ID,
-                notification(0, "Detecting hardware codecs…"),
-                foregroundType,
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification(0, "Detecting hardware codecs…"))
-        }
+        enterForeground(notification(0, "Detecting hardware codecs…"))
+        acquireWakeLock()
         engine = CompressionEngine(this, this)
         android.os.Handler(mainLooper).post { engine?.start(request) }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        if (!finished) {
+            finished = true
+            engine?.release(notifyCancelled = false)
+            engine = null
+            deletePendingOutput()
+            broadcast("error", 0, "Compression timed out due to system foreground service limit")
+        }
+        releaseWakeLock()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
     }
 
     override fun onProgress(percent: Int, encoder: String, hardware: Boolean) {
@@ -98,6 +107,8 @@ class CompressionService : Service(), CompressionListener {
     }
 
     override fun onComplete(result: CompressionResult) {
+        if (finished) return
+        finished = true
         if (mediaStoreOutput && Build.VERSION.SDK_INT >= 29) {
             contentResolver.update(
                 result.outputUri,
@@ -106,49 +117,121 @@ class CompressionService : Service(), CompressionListener {
                 null,
             )
         }
-        scope.launch {
-            HistoryDatabase.get(this@CompressionService).history().insert(
-                CompressionHistory(
-                    createdAt = System.currentTimeMillis(),
-                    outputUri = result.outputUri.toString(),
-                    targetMb = request.targetMb,
-                    actualBytes = result.actualBytes,
-                    requestedMime = result.requestedMime,
-                    actualEncoder = result.actualEncoder,
-                    hardwareUsed = result.hardwareUsed,
-                    fallbackOccurred = result.fallbackOccurred,
-                    status = "completed",
-                ),
-            )
+        val completionMessage = if (request.audioOnly) {
+            "Saved audio • ${result.actualEncoder}"
+        } else {
+            "Saved • ${if (result.hardwareUsed) "Hardware" else "Software"}: ${result.actualEncoder}"
         }
-        broadcast(
-            "completed",
-            100,
-            if (request.audioOnly) "Saved audio • ${result.actualEncoder}"
-            else "Saved • ${if (result.hardwareUsed) "Hardware" else "Software"}: ${result.actualEncoder}",
-            result.outputUri,
-        )
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        scope.launch {
+            try {
+                HistoryDatabase.get(this@CompressionService).history().insert(
+                    CompressionHistory(
+                        createdAt = System.currentTimeMillis(),
+                        outputUri = result.outputUri.toString(),
+                        targetMb = request.targetMb,
+                        actualBytes = result.actualBytes,
+                        requestedMime = result.requestedMime,
+                        actualEncoder = result.actualEncoder,
+                        hardwareUsed = result.hardwareUsed,
+                        fallbackOccurred = result.fallbackOccurred,
+                        status = "completed",
+                    ),
+                )
+            } finally {
+                withContext(Dispatchers.Main) {
+                    broadcast("completed", 100, completionMessage, result.outputUri)
+                    releaseWakeLock()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     override fun onError(message: String) {
+        if (finished) return
+        finished = true
         deletePendingOutput()
         broadcast("error", 0, message)
+        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onCancelled() {
+        if (finished) return
+        finished = true
         deletePendingOutput()
         broadcast("cancelled", 0, "Compression cancelled")
+        releaseWakeLock()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
+        if (!finished) {
+            finished = true
+            engine?.release(notifyCancelled = false)
+            deletePendingOutput()
+        } else {
+            engine?.release(notifyCancelled = false)
+        }
         engine = null
+        releaseWakeLock()
+        scope.cancel()
         super.onDestroy()
+    }
+
+    private fun enterForeground(notification: android.app.Notification) {
+        val foregroundType = if (Build.VERSION.SDK_INT >= 35) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        } else {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            // ServiceCompat currently masks the API 35 media-processing bit to
+            // "none", which Android 16 rejects. Call the platform API directly.
+            startForeground(NOTIFICATION_ID, notification, foregroundType)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            val powerManager = getSystemService(PowerManager::class.java)
+            val lock = wakeLock ?: powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "8mblocal:compression",
+            ).apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            if (!lock.isHeld) {
+                lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+    }
+
+    private fun sweepStaleTempFiles() {
+        if (engine != null) return
+        runCatching {
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.isFile &&
+                    file.name.startsWith("8mblocal-") &&
+                    (file.name.endsWith(".mp4") || file.name.endsWith(".m4a"))
+                ) {
+                    file.delete()
+                }
+            }
+        }
     }
 
     private fun deletePendingOutput() {
@@ -169,7 +252,8 @@ class CompressionService : Service(), CompressionListener {
             PendingIntent.getActivity(
                 this,
                 0,
-                Intent(this, MainActivity::class.java),
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             ),
         )
@@ -222,5 +306,6 @@ class CompressionService : Service(), CompressionListener {
         const val EXTRA_MESSAGE = "message"
         private const val CHANNEL_ID = "compression"
         private const val NOTIFICATION_ID = 143
+        private const val WAKE_LOCK_TIMEOUT_MS = 45 * 60 * 1000L
     }
 }

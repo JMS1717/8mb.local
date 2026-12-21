@@ -11,7 +11,7 @@ from pathlib import Path
 
 import orjson
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 
 from ..auth import basic_auth
 from ..celery_app import celery_app
@@ -53,11 +53,46 @@ def _safe_output_path(value: object) -> Path | None:
     return candidate if candidate.is_file() else None
 
 
-def _write_batch_zip(files_to_zip: list[Path], temporary_zip_path: Path, zip_path: Path) -> None:
-    """Build and atomically publish a batch archive outside the event loop."""
+def _read_celery_state(task_id: str) -> tuple[str, dict]:
+    res = celery_app.AsyncResult(task_id)
+    state = res.state
+    meta = res.info if isinstance(res.info, dict) else {}
+    return state, meta
+
+
+def _batch_zip_signature(files_to_zip: list[Path]) -> list[list[object]]:
+    signature: list[list[object]] = []
+    for src in files_to_zip:
+        st = src.stat()
+        signature.append([str(src.resolve()), int(st.st_size), int(st.st_mtime_ns)])
+    return signature
+
+
+def _write_batch_zip(
+    files_to_zip: list[Path],
+    temporary_zip_path: Path,
+    zip_path: Path,
+    meta_path: Path | None = None,
+) -> bool:
+    """Build and atomically publish a batch archive outside the event loop.
+
+    Uses ``ZIP_STORED`` because video/audio outputs are already compressed.
+    When ``meta_path`` is supplied and matches the current file signature, the
+    existing archive is reused without rebuilding. Returns ``True`` when a new
+    archive was written and ``False`` when the cached archive was reused.
+    """
+    signature = _batch_zip_signature(files_to_zip)
+    if meta_path is not None and zip_path.is_file() and meta_path.is_file():
+        try:
+            cached_signature = orjson.loads(meta_path.read_bytes())
+            if cached_signature == signature:
+                return False
+        except Exception:
+            pass
+
     seen_names: set[str] = set()
     try:
-        with zipfile.ZipFile(temporary_zip_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(temporary_zip_path, mode="w", compression=zipfile.ZIP_STORED) as archive:
             for src in files_to_zip:
                 arcname = src.name
                 if arcname in seen_names:
@@ -72,6 +107,17 @@ def _write_batch_zip(files_to_zip: list[Path], temporary_zip_path: Path, zip_pat
         # Publish a complete archive atomically so concurrent downloads never
         # receive a partially-written ZIP.
         os.replace(temporary_zip_path, zip_path)
+        if meta_path is not None:
+            tmp_meta = meta_path.with_name(f".{meta_path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                tmp_meta.write_bytes(orjson.dumps(signature))
+                os.replace(tmp_meta, meta_path)
+            except Exception:
+                try:
+                    tmp_meta.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        return True
     except Exception:
         try:
             temporary_zip_path.unlink(missing_ok=True)
@@ -82,10 +128,8 @@ def _write_batch_zip(files_to_zip: list[Path], temporary_zip_path: Path, zip_pat
 
 @router.get("/api/jobs/{task_id}/status", response_model=StatusResponse, dependencies=[Depends(basic_auth)])
 async def job_status(task_id: str):
-    res = celery_app.AsyncResult(task_id)
     try:
-        state = res.state
-        meta = res.info if isinstance(res.info, dict) else {}
+        state, meta = await asyncio.to_thread(_read_celery_state, task_id)
     except (KeyError, TypeError, ValueError) as exc:
         # Older/corrupted Celery result records can contain a plain dict in a
         # REVOKED/FAILURE result slot where Celery expects exception metadata.
@@ -131,6 +175,10 @@ async def job_status(task_id: str):
         except Exception:
             # A temporary Redis outage is not proof that the task is stale.
             pass
+    if state == "SUCCESS":
+        meta = dict(meta)
+        meta["progress"] = 100.0
+        meta["phase"] = "done"
     return StatusResponse(
         state=state,
         progress=meta.get("progress"),
@@ -151,11 +199,9 @@ async def job_status(task_id: str):
     )
 
 
-@router.get("/api/jobs/{task_id}/download", dependencies=[Depends(basic_auth)])
-async def download(task_id: str, wait: float | None = None):
-    res = celery_app.AsyncResult(task_id)
-    state = res.state or "UNKNOWN"
-    meta = res.info if isinstance(res.info, dict) else {}
+async def _resolve_download_path(task_id: str, wait: float | None = None) -> Path:
+    raw_state, meta = await asyncio.to_thread(_read_celery_state, task_id)
+    state = raw_state or "UNKNOWN"
     path = _safe_output_path(meta.get("output_path"))
     if not path:
         try:
@@ -172,8 +218,9 @@ async def download(task_id: str, wait: float | None = None):
             deadline = time.time() + 1.0
         while time.time() < deadline:
             try:
-                res = celery_app.AsyncResult(task_id)
-                meta = res.info if isinstance(res.info, dict) else meta
+                raw_state, next_meta = await asyncio.to_thread(_read_celery_state, task_id)
+                state = raw_state or state
+                meta = next_meta or meta
                 p2 = (meta or {}).get("output_path")
                 if p2:
                     path = _safe_output_path(p2)
@@ -191,22 +238,23 @@ async def download(task_id: str, wait: float | None = None):
             await asyncio.sleep(0.2)
 
     if path is not None:
-        filename = os.path.basename(path)
-        return FileResponse(path, filename=filename, media_type=_media_type_for_path(path))
+        return path
 
-    try:
-        entry = history_manager.get_history_entry(task_id)
-    except AttributeError:
-        entry = None
+    def _lookup_history() -> dict | None:
         try:
-            for e in history_manager.get_history(limit=200):
-                if e.get("task_id") == task_id:
-                    entry = e
-                    break
+            return history_manager.get_history_entry(task_id)
+        except AttributeError:
+            try:
+                for e in history_manager.get_history(limit=200):
+                    if e.get("task_id") == task_id:
+                        return e
+            except Exception:
+                return None
         except Exception:
-            entry = None
-    except Exception:
-        entry = None
+            return None
+        return None
+
+    entry = await asyncio.to_thread(_lookup_history)
 
     if entry:
         try:
@@ -222,8 +270,7 @@ async def download(task_id: str, wait: float | None = None):
                     )
                 )
             if candidate is not None:
-                filename = os.path.basename(candidate)
-                return FileResponse(str(candidate), filename=filename, media_type=_media_type_for_path(candidate))
+                return candidate
         except Exception:
             pass
 
@@ -253,6 +300,27 @@ async def download(task_id: str, wait: float | None = None):
     raise HTTPException(status_code=404, detail=detail, headers=headers)
 
 
+@router.head("/api/jobs/{task_id}/download", dependencies=[Depends(basic_auth)])
+async def head_download(task_id: str):
+    path = await _resolve_download_path(task_id, wait=None)
+    st = await asyncio.to_thread(path.stat)
+    return Response(
+        status_code=200,
+        headers={
+            "Content-Length": str(st.st_size),
+            "Content-Type": _media_type_for_path(path),
+            "Accept-Ranges": "bytes",
+        },
+    )
+
+
+@router.get("/api/jobs/{task_id}/download", dependencies=[Depends(basic_auth)])
+async def download(task_id: str, wait: float | None = None):
+    path = await _resolve_download_path(task_id, wait=wait)
+    filename = os.path.basename(path)
+    return FileResponse(str(path), filename=filename, media_type=_media_type_for_path(path))
+
+
 @router.get("/api/batches/{batch_id}/download.zip", dependencies=[Depends(basic_auth)])
 async def download_batch_zip(batch_id: str):
     try:
@@ -275,8 +343,9 @@ async def download_batch_zip(batch_id: str):
         raise HTTPException(status_code=404, detail="No completed files available for zip download")
 
     zip_path = OUTPUTS_DIR / f"batch_{batch_id}.zip"
+    meta_path = OUTPUTS_DIR / f".batch_{batch_id}.zip.meta.json"
     temporary_zip_path = OUTPUTS_DIR / f".batch_{batch_id}.{uuid.uuid4().hex}.tmp"
-    await asyncio.to_thread(_write_batch_zip, files_to_zip, temporary_zip_path, zip_path)
+    await asyncio.to_thread(_write_batch_zip, files_to_zip, temporary_zip_path, zip_path, meta_path)
 
     filename = f"8mblocal_batch_{batch_id[:8]}.zip"
     return FileResponse(str(zip_path), filename=filename, media_type="application/zip")

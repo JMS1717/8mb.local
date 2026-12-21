@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { goto } from '$app/navigation';
+	import { apiFetch, downloadUrl as apiDownloadUrl, extractApiError } from '$lib/api';
 	import { downloadFile } from '$lib/activeJob';
 
 	interface HistoryEntry {
@@ -15,7 +15,6 @@
 		preset: string;
 		duration_seconds: number;
 		task_id: string;
-		// Optional richer settings
 		container?: string;
 		tune?: string;
 		audio_bitrate_kbps?: number;
@@ -35,11 +34,11 @@
 		loading = true;
 		error = '';
 		try {
-			const response = await fetch('/api/history');
-			if (!response.ok) throw new Error('Failed to fetch history');
+			const response = await apiFetch('/api/history', { cache: 'no-store' });
+			if (!response.ok) throw new Error(extractApiError(await response.text(), response.status));
 			const data = await response.json();
 			entries = data.entries || [];
-			historyEnabled = data.enabled;
+			historyEnabled = !!data.enabled;
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Unknown error';
 		} finally {
@@ -51,8 +50,8 @@
 		if (!confirm('Are you sure you want to clear all compression history?')) return;
 
 		try {
-			const response = await fetch('/api/history', { method: 'DELETE' });
-			if (!response.ok) throw new Error('Failed to clear history');
+			const response = await apiFetch('/api/history', { method: 'DELETE' });
+			if (!response.ok) throw new Error(extractApiError(await response.text(), response.status));
 			entries = [];
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Failed to clear history';
@@ -61,8 +60,8 @@
 
 	async function deleteEntry(taskId: string) {
 		try {
-			const response = await fetch(`/api/history/${taskId}`, { method: 'DELETE' });
-			if (!response.ok) throw new Error('Failed to delete entry');
+			const response = await apiFetch(`/api/history/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+			if (!response.ok) throw new Error(extractApiError(await response.text(), response.status));
 			entries = entries.filter((e) => e.task_id !== taskId);
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Failed to delete entry';
@@ -86,10 +85,6 @@
 		return String(v);
 	}
 
-	function downloadUrl(taskId: string): string {
-		return `/api/jobs/${encodeURIComponent(taskId)}/download`;
-	}
-
 	onMount(fetchHistory);
 </script>
 
@@ -97,124 +92,128 @@
 	<title>Compression History - 8mb.local</title>
 </svelte:head>
 
-<div class="container">
-	<div class="header">
-		<h1>📜 Compression History</h1>
-		<div class="actions">
-			<button class="btn-secondary" on:click={() => goto('/settings')}>⚙️ Settings</button>
-			<button class="btn-secondary" on:click={() => goto('/')}>🏠 Home</button>
+<div class="max-w-5xl mx-auto space-y-6">
+	<div class="flex items-center justify-between gap-4 flex-wrap">
+		<div>
+			<h1 class="page-title">Compression History</h1>
+			<p class="text-sm text-gray-400 mt-0.5">Review past encodes, size savings, and quick download links.</p>
 		</div>
 	</div>
 
 	{#if loading}
-		<div class="loading">Loading history...</div>
+		<div class="card text-center text-gray-400">Loading history…</div>
 	{:else if error}
-		<div class="error">{error}</div>
+		<div class="card border-red-500/60 bg-red-950/25 text-red-300 flex items-center justify-between gap-3 flex-wrap" role="alert">
+			<span>{error}</span>
+			<button class="btn-secondary text-sm" on:click={fetchHistory}>Retry</button>
+		</div>
 	{:else if !historyEnabled}
-		<div class="info-box">
-			<p>📊 History tracking is currently disabled.</p>
-			<p>
-				Enable it in <a href="/settings" class="link">Settings</a> to track your compression jobs.
+		<div class="card border-indigo-500/40 bg-indigo-950/25 text-center text-indigo-200 space-y-1">
+			<p>History tracking is currently disabled.</p>
+			<p class="text-sm">
+				Enable it in <a href="/settings" class="text-sky-400 underline hover:text-sky-300">Settings</a> to track your compression jobs.
 			</p>
 		</div>
 	{:else if entries.length === 0}
-		<div class="info-box">
-			<p>No compression history yet.</p>
-			<p>Complete a compression job to see it here!</p>
+		<div class="card py-12 px-6 text-center flex flex-col items-center gap-3">
+			<div class="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-500/10 border border-indigo-500/25 text-indigo-300" aria-hidden="true">
+				<svg viewBox="0 0 24 24" class="h-7 w-7" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+					<path d="M3 3v5h5" />
+					<path d="M12 7v5l4 2" />
+				</svg>
+			</div>
+			<div>
+				<h3 class="text-base font-semibold text-white">No compression history yet</h3>
+				<p class="text-sm text-gray-400 mt-1 max-w-sm">Completed jobs will appear here with size savings, codecs, and quick download links.</p>
+			</div>
+			<div class="pt-1">
+				<a href="/" class="btn-primary text-sm px-4">Compress a video</a>
+			</div>
 		</div>
 	{:else}
-		<div class="history-header">
-			<p class="entry-count">{entries.length} {entries.length === 1 ? 'entry' : 'entries'}</p>
-			<button class="btn-danger" on:click={clearAllHistory}>🗑️ Clear All</button>
+		<div class="flex items-center justify-between gap-2 flex-wrap">
+			<p class="text-sm text-gray-400">{entries.length} {entries.length === 1 ? 'entry' : 'entries'}</p>
+			<button class="btn-danger text-sm" on:click={clearAllHistory}>Clear All</button>
 		</div>
 
-		<div class="history-list">
-			{#each entries as entry}
-				<div class="history-entry">
-					<div class="entry-main">
-						<div class="entry-info">
-							<h3 class="filename">📹 {entry.filename}</h3>
-							<p class="timestamp">🕐 {formatDate(entry.timestamp)}</p>
+		<div class="space-y-4">
+			{#each entries as entry (entry.task_id)}
+				<div class="card hover:border-gray-700/90 flex flex-col md:flex-row md:items-start justify-between gap-4">
+					<div class="flex-1 flex flex-col sm:flex-row gap-6 flex-wrap min-w-0">
+						<div class="flex-1 min-w-[200px]">
+							<h3 class="text-base font-semibold text-white break-words">{entry.filename}</h3>
+							<p class="text-xs text-gray-400 mt-1">{formatDate(entry.timestamp)}</p>
 						</div>
 
-						<div class="size-info">
-							<div class="size-row">
-								<span class="label">Original:</span>
-								<span class="value">{entry.original_size_mb.toFixed(2)} MB</span>
+						<div class="flex flex-col gap-1.5 text-sm min-w-[170px]">
+							<div class="flex justify-between gap-4">
+								<span class="text-gray-400">Original:</span>
+								<span class="text-gray-200 tabular-nums">{entry.original_size_mb.toFixed(2)} MB</span>
 							</div>
-							<div class="size-row">
-								<span class="label">Compressed:</span>
-								<span class="value">{entry.compressed_size_mb.toFixed(2)} MB</span>
+							<div class="flex justify-between gap-4">
+								<span class="text-gray-400">Compressed:</span>
+								<span class="text-gray-200 tabular-nums">{entry.compressed_size_mb.toFixed(2)} MB</span>
 							</div>
-							<div class="size-row reduction">
-								<span class="label">Reduction:</span>
-								<span class="value highlight"
-									>{entry.reduction_percent.toFixed(1)}% smaller</span
-								>
+							<div class="flex justify-between gap-4 items-center">
+								<span class="text-gray-400">Reduction:</span>
+								<span class="badge bg-emerald-950/70 text-emerald-300 border-emerald-500/40 tabular-nums">{entry.reduction_percent.toFixed(1)}% smaller</span>
 							</div>
 						</div>
 
-						<div class="codec-info">
-							<div class="codec-row">
-								<span class="label">Video:</span>
-								<span class="badge">{entry.video_codec}</span>
+						<div class="flex flex-col gap-1.5 text-sm min-w-[160px]">
+							<div class="flex justify-between gap-3 items-center">
+								<span class="text-gray-400">Video:</span>
+								<span class="pill">{entry.video_codec}</span>
 							</div>
-							<div class="codec-row">
-								<span class="label">Audio:</span>
-								<span class="badge">{entry.audio_codec}</span>
+							<div class="flex justify-between gap-3 items-center">
+								<span class="text-gray-400">Audio:</span>
+								<span class="pill">{entry.audio_codec}</span>
 							</div>
-							<div class="codec-row">
-								<span class="label">Preset:</span>
-								<span class="badge">{entry.preset}</span>
+							<div class="flex justify-between gap-3 items-center">
+								<span class="text-gray-400">Preset:</span>
+								<span class="pill">{entry.preset}</span>
 							</div>
-							{#if entry.tune}
-							<div class="codec-row">
-								<span class="label">Tune:</span>
-								<span class="badge">{entry.tune}</span>
-							</div>
-							{/if}
 							{#if entry.container}
-							<div class="codec-row">
-								<span class="label">Container:</span>
-								<span class="badge">{entry.container}</span>
-							</div>
-							{/if}
-							{#if entry.audio_bitrate_kbps}
-							<div class="codec-row">
-								<span class="label">Audio kbps:</span>
-								<span class="badge">{entry.audio_bitrate_kbps}</span>
-							</div>
+								<div class="flex justify-between gap-3 items-center">
+									<span class="text-gray-400">Container:</span>
+									<span class="pill">{entry.container}</span>
+								</div>
 							{/if}
 							{#if entry.encoder}
-							<div class="codec-row">
-								<span class="label">Encoder:</span>
-								<span class="badge">{entry.encoder}</span>
-							</div>
+								<div class="flex justify-between gap-3 items-center">
+									<span class="text-gray-400">Encoder:</span>
+									<span class="pill">{entry.encoder}</span>
+								</div>
 							{/if}
-							<div class="codec-row">
-								<span class="label">Time:</span>
-								<span class="badge">{formatDuration(entry.duration_seconds)}</span>
+							<div class="flex justify-between gap-3 items-center">
+								<span class="text-gray-400">Time:</span>
+								<span class="pill tabular-nums">{formatDuration(entry.duration_seconds)}</span>
 							</div>
+							{#if entry.max_width || entry.max_height || entry.start_time || entry.end_time}
+								<div class="flex justify-between gap-3 items-center">
+									<span class="text-gray-400">Trim:</span>
+									<span class="pill tabular-nums">{labelOrDash(entry.start_time)} → {labelOrDash(entry.end_time)}</span>
+								</div>
+							{/if}
 						</div>
-
-						{#if entry.max_width || entry.max_height || entry.start_time || entry.end_time}
-						<div class="codec-info">
-							<div class="codec-row">
-								<span class="label">Max WxH:</span>
-								<span class="badge">{labelOrDash(entry.max_width)}×{labelOrDash(entry.max_height)}</span>
-							</div>
-							<div class="codec-row">
-								<span class="label">Trim:</span>
-								<span class="badge">{labelOrDash(entry.start_time)} → {labelOrDash(entry.end_time)}</span>
-							</div>
-						</div>
-						{/if}
 					</div>
 
-					<div class="entry-actions">
-						<button class="btn-secondary" on:click={async () => { try { await downloadFile(downloadUrl(entry.task_id), entry.filename); } catch (err: any) { error = err?.message || 'Download failed. Try again.'; } }}>⬇️ Download</button>
-						<button class="btn-delete" on:click={() => deleteEntry(entry.task_id)}>
-							🗑️ Delete
+					<div class="flex gap-2 shrink-0">
+						<button
+							class="btn-secondary text-sm"
+							on:click={async () => {
+								try {
+									await downloadFile(apiDownloadUrl(entry.task_id), entry.filename);
+								} catch (err: any) {
+									error = err?.message || 'Download failed. Try again.';
+								}
+							}}
+						>
+							Download
+						</button>
+						<button class="btn-danger text-sm" on:click={() => deleteEntry(entry.task_id)}>
+							Delete
 						</button>
 					</div>
 				</div>
@@ -222,230 +221,3 @@
 		</div>
 	{/if}
 </div>
-
-<style>
-	.container {
-		max-width: 1200px;
-		margin: 0 auto;
-		padding: 2rem;
-		color: #e5e7eb;
-	}
-
-	.header {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		margin-bottom: 2rem;
-		flex-wrap: wrap;
-		gap: 1rem;
-	}
-
-	h1 {
-		margin: 0;
-		font-size: 2rem;
-		font-weight: bold;
-		color: white;
-	}
-
-	.actions {
-		display: flex;
-		gap: 0.5rem;
-	}
-
-	.btn-secondary,
-	.btn-danger,
-	.btn-delete {
-		padding: 0.5rem 1rem;
-		border: none;
-		border-radius: 0.375rem;
-		cursor: pointer;
-		font-size: 0.875rem;
-		font-weight: 500;
-		transition: all 0.2s;
-	}
-
-	.btn-secondary {
-		background-color: #4b5563;
-		color: white;
-	}
-
-	.btn-secondary:hover {
-		background-color: #374151;
-	}
-
-	.btn-danger {
-		background-color: #ef4444;
-		color: white;
-	}
-
-	.btn-danger:hover {
-		background-color: #dc2626;
-	}
-
-	.entry-actions {
-		display: flex;
-		gap: 0.5rem;
-		align-items: center;
-	}
-
-	.btn-delete {
-		background-color: #450a0a;
-		color: #fca5a5;
-		font-size: 0.75rem;
-		padding: 0.375rem 0.75rem;
-	}
-
-	.btn-delete:hover {
-		background-color: #7f1d1d;
-	}
-
-	.loading,
-	.error {
-		text-align: center;
-		padding: 2rem;
-		font-size: 1.125rem;
-		color: #9ca3af;
-	}
-
-	.error {
-		color: #ef4444;
-	}
-
-	.info-box {
-		background-color: #1e3a5f;
-		border: 1px solid #3b82f6;
-		border-radius: 0.5rem;
-		padding: 1.5rem;
-		text-align: center;
-		color: #bfdbfe;
-	}
-
-	.info-box p {
-		margin: 0.5rem 0;
-	}
-
-	.link {
-		color: #60a5fa;
-		text-decoration: underline;
-	}
-
-	.history-header {
-		display: flex;
-		justify-content: space-between;
-		align-items: center;
-		margin-bottom: 1rem;
-	}
-
-	.entry-count {
-		font-size: 0.875rem;
-		color: #9ca3af;
-		margin: 0;
-	}
-
-	.history-list {
-		display: flex;
-		flex-direction: column;
-		gap: 1rem;
-	}
-
-	.history-entry {
-		background: #1f2937;
-		border: 1px solid #374151;
-		border-radius: 0.5rem;
-		padding: 1.5rem;
-		display: flex;
-		justify-content: space-between;
-		align-items: flex-start;
-		gap: 1rem;
-		box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-	}
-
-	.entry-main {
-		flex: 1;
-		display: flex;
-		gap: 2rem;
-		flex-wrap: wrap;
-	}
-
-	.entry-info {
-		flex: 1;
-		min-width: 200px;
-	}
-
-	.filename {
-		margin: 0 0 0.5rem 0;
-		font-size: 1.125rem;
-		font-weight: 600;
-		word-break: break-word;
-		color: white;
-	}
-
-	.timestamp {
-		margin: 0;
-		font-size: 0.875rem;
-		color: #9ca3af;
-	}
-
-	.size-info,
-	.codec-info {
-		display: flex;
-		flex-direction: column;
-		gap: 0.5rem;
-		min-width: 150px;
-	}
-
-	.size-row,
-	.codec-row {
-		display: flex;
-		justify-content: space-between;
-		gap: 1rem;
-		font-size: 0.875rem;
-	}
-
-	.label {
-		color: #9ca3af;
-		font-weight: 500;
-	}
-
-	.value {
-		text-align: right;
-		color: #d1d5db;
-	}
-
-	.highlight {
-		color: #10b981;
-		font-weight: 600;
-	}
-
-	.badge {
-		background-color: #374151;
-		padding: 0.125rem 0.5rem;
-		border-radius: 0.25rem;
-		font-size: 0.75rem;
-		font-weight: 600;
-		color: #d1d5db;
-	}
-
-	@media (max-width: 768px) {
-		.container {
-			padding: 1rem;
-		}
-
-		h1 {
-			font-size: 1.5rem;
-		}
-
-		.entry-main {
-			flex-direction: column;
-			gap: 1rem;
-		}
-
-		.history-entry {
-			flex-direction: column;
-		}
-
-		.btn-delete {
-			align-self: flex-end;
-		}
-	}
-</style>

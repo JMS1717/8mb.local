@@ -24,6 +24,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Iterable
 
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 from shared.subprocess_utils import hidden_process_kwargs
 
 
@@ -33,10 +37,11 @@ CPU_ENCODERS = {
     "hevc": "libx265",
     "av1": "libsvtav1",
 }
+CPU_ENCODER_NAMES = set(CPU_ENCODERS.values())
 ENCODER_CANDIDATES = {
-    "h264": ["h264_nvenc", "h264_qsv", "h264_amf", "libx264"],
-    "hevc": ["hevc_nvenc", "hevc_qsv", "hevc_amf", "libx265"],
-    "av1": ["av1_nvenc", "av1_qsv", "av1_amf", "libsvtav1"],
+    "h264": ["h264_nvenc", "h264_qsv", "h264_amf", "h264_mf", "libx264"],
+    "hevc": ["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mf", "libx265"],
+    "av1": ["av1_nvenc", "av1_qsv", "av1_amf", "av1_mf", "libsvtav1"],
 }
 VIDEO_CODEC_ALIASES = {
     "h264": "h264",
@@ -80,7 +85,7 @@ def _binary(name: str) -> str:
 
 def _run(command: list[str], timeout: float = 60) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        command, capture_output=True, text=True, timeout=timeout, **hidden_process_kwargs()
+        command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, **hidden_process_kwargs()
     )
 
 
@@ -115,7 +120,8 @@ def _encoder_init_flags(encoder: str) -> list[str]:
     return ["-init_hw_device", "qsv=hw"] if encoder.endswith("_qsv") else []
 
 
-def _probe_encoder(encoder: str) -> bool:
+def _probe_encoder(encoder: str) -> list[str] | None:
+    """Return the winning init flags for ``encoder``, or ``None`` if unavailable."""
     attempts = [_encoder_init_flags(encoder)]
     if attempts[0]:
         attempts.append([])
@@ -128,10 +134,10 @@ def _probe_encoder(encoder: str) -> bool:
                 "-f", "null", "-",
             ], timeout=20)
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-            return False
+            return None
         if result.returncode == 0:
-            return True
-    return False
+            return list(init_flags)
+    return None
 
 
 def _normalize_codec(value: str) -> str:
@@ -144,17 +150,20 @@ def _normalize_codec(value: str) -> str:
     raise ValueError("video codec must be auto, h264, hevc, av1, or a native FFmpeg encoder")
 
 
-def _select_encoder(requested: str, probe_cache: dict[str, bool]) -> tuple[str, list[str]]:
+def _select_encoder(requested: str, probe_cache: dict[str, list[str] | None]) -> tuple[str, list[str]]:
     requested_key = requested.strip().lower()
     if requested_key == "auto":
         family = "auto"
-        # Match the web app's quality-first default, then fall back to more
-        # broadly supported families.
-        candidates = [
+        # Prefer any working hardware encoder (across AV1 -> HEVC -> H.264,
+        # including Media Foundation) before falling back to CPU encoders.
+        hw_candidates = [
             encoder
-            for family in ("av1", "hevc", "h264")
-            for encoder in ENCODER_CANDIDATES[family]
+            for fam in ("av1", "hevc", "h264")
+            for encoder in ENCODER_CANDIDATES[fam]
+            if encoder not in CPU_ENCODER_NAMES
         ]
+        sw_candidates = [CPU_ENCODERS[fam] for fam in ("av1", "hevc", "h264")]
+        candidates = hw_candidates + sw_candidates
     else:
         family = _normalize_codec(requested)
         candidates = ENCODER_CANDIDATES[family]
@@ -163,8 +172,9 @@ def _select_encoder(requested: str, probe_cache: dict[str, bool]) -> tuple[str, 
     for encoder in candidates:
         if encoder not in probe_cache:
             probe_cache[encoder] = _probe_encoder(encoder)
-        if probe_cache[encoder]:
-            return encoder, _encoder_init_flags(encoder)
+        winning_flags = probe_cache[encoder]
+        if winning_flags is not None:
+            return encoder, list(winning_flags)
     scope = "any native" if family == "auto" else family
     raise RuntimeError(f"No working {scope} encoder was found")
 
@@ -209,7 +219,7 @@ def compress_file(
     target_mb: float,
     requested_codec: str,
     audio_kbps: int,
-    probe_cache: dict[str, bool],
+    probe_cache: dict[str, list[str] | None],
 ) -> Path:
     info = _ffprobe(input_path)
     total_kbps = max(64, int(target_mb * 8192 / info["duration"]))
@@ -231,8 +241,8 @@ def compress_file(
                 temp_path.unlink(missing_ok=True)
                 # A driver can disappear between the one-frame probe and the
                 # real encode. Re-select once, allowing CPU fallback.
-                if selected_encoder not in CPU_ENCODERS.values():
-                    probe_cache[selected_encoder] = False
+                if selected_encoder not in CPU_ENCODER_NAMES:
+                    probe_cache[selected_encoder] = None
                     selected_encoder, init_flags = _select_encoder(requested_codec, probe_cache)
                     try:
                         _encode_once(
@@ -289,12 +299,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.list_codecs:
-        cache: dict[str, bool] = {}
+        cache: dict[str, list[str] | None] = {}
         for family, candidates in ENCODER_CANDIDATES.items():
             print(f"{family}:")
             for encoder in candidates:
                 cache[encoder] = _probe_encoder(encoder)
-                print(f"  {'OK' if cache[encoder] else 'unavailable':11} {encoder}")
+                print(f"  {'OK' if cache[encoder] is not None else 'unavailable':11} {encoder}")
         return 0
     if not args.inputs:
         parser.error("provide at least one input file, or use --list-codecs")
@@ -307,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
         inputs = _iter_inputs(args.inputs)
         output_dir = Path(args.output_dir).expanduser().resolve()
         output_dir.mkdir(parents=True, exist_ok=True)
-        probe_cache: dict[str, bool] = {}
+        probe_cache: dict[str, list[str] | None] = {}
         # Probe once before starting the batch so concurrent files share the
         # result instead of racing several identical FFmpeg startup tests.
         _select_encoder(args.video_codec, probe_cache)

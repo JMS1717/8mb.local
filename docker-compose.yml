@@ -15,7 +15,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        BUILD_VERSION: "${APP_VERSION:-143.0.0.0}"
+        BUILD_VERSION: "${APP_VERSION:-144.0.0.0}"
     image: jms1717/8mblocal:latest
     ports:
       - "8001:8001"
@@ -46,4 +46,5 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
       # Parallel encode jobs (each runs FFmpeg). Raise to use more CPU/RAM; watch GPU VRAM if using NVENC.
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-auto}
+    stop_grace_period: 35s
     restart: unless-stopped

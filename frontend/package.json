@@ -5,26 +5,26 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "check": "svelte-check --tsconfig ./tsconfig.json",
-    "lint": "svelte-check --tsconfig ./tsconfig.json",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "lint": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "preview": "vite preview --host 0.0.0.0 --port 5173"
   },
   "dependencies": {
-    "@sveltejs/kit": "^2.70.2",
+    "@sveltejs/kit": "^3.5.3",
     "svelte": "^5.56.8"
   },
   "overrides": {
-    "cookie": "0.7.2"
+    "cookie": "2.0.2"
   },
   "devDependencies": {
-    "@sveltejs/adapter-static": "^3.0.0",
-    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/vite-plugin-svelte": "^7.0.0",
     "@types/node": "^20.19.43",
     "autoprefixer": "^10.5.4",
     "postcss": "^8.5.26",
-    "svelte-check": "^3.8.6",
+    "svelte-check": "^4.8.1",
     "tailwindcss": "^3.4.19",
-    "typescript": "^5.4.5",
-    "vite": "^6.4.3"
+    "typescript": "^6.0.0",
+    "vite": "^8.0.12"
   }
 }

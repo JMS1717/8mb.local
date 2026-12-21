@@ -3,7 +3,8 @@ param(
     [string]$Version,
     [string]$OutputDir,
     [ValidateSet('x64', 'arm64')]
-    [string]$Architecture
+    [string]$Architecture,
+    [switch]$OneDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,9 +94,15 @@ function Resolve-Python {
     foreach ($candidate in $candidates) {
         $probeArgs = @($candidate.Args + @(
             '-c',
-            'import platform,sys; print(f"{sys.version_info.major}.{sys.version_info.minor}|{platform.machine().lower()}")'
+            'import platform,sys; print(str(sys.version_info.major)+chr(46)+str(sys.version_info.minor)+chr(124)+platform.machine().lower())'
         ))
-        $details = (& $candidate.Path @probeArgs 2>$null | Out-String).Trim()
+        $prevPref = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $details = (& $candidate.Path @probeArgs 2>$null | Out-String).Trim()
+        } finally {
+            $ErrorActionPreference = $prevPref
+        }
         if ($LASTEXITCODE -ne 0 -or $details -notmatch '^(3\.11|3\.12|3\.13)\|(.+)$') {
             continue
         }
@@ -255,8 +262,14 @@ $PyInstallerWork = Join-Path $BuildRoot 'pyinstaller-work'
 $ExistingVenvPython = Join-Path $RepoRoot '.venv\Scripts\python.exe'
 $UseExistingVenv = $false
 if (Test-Path -LiteralPath $ExistingVenvPython -PathType Leaf) {
-    & $ExistingVenvPython -c 'import fastapi, uvicorn, multipart, aiofiles, orjson, pydantic, pydantic_settings, redis, celery, apscheduler, dotenv, psutil, webview, PyInstaller' 2>$null
-    $UseExistingVenv = ($LASTEXITCODE -eq 0)
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $ExistingVenvPython -c 'import fastapi, uvicorn, multipart, aiofiles, orjson, pydantic, pydantic_settings, redis, celery, apscheduler, dotenv, psutil, webview, PyInstaller' 2>$null | Out-Null
+        $UseExistingVenv = ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
 }
 New-Item -ItemType Directory -Force -Path $DistDir,$BuildRoot | Out-Null
 
@@ -290,8 +303,9 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Failed to install pywebview/PyInstaller for the Windows build.' }
     }
 
+    $bundleMode = if ($OneDir) { '--onedir' } else { '--onefile' }
     $pyinstallerArgs = @(
-        '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile',
+        '-m', 'PyInstaller', '--noconfirm', '--clean', $bundleMode,
         '--name', '8mblocal',
         '--windowed',
         '--distpath', $DistDir,
@@ -304,9 +318,20 @@ try {
         '--add-data', ((Join-Path $RepoRoot 'frontend\build') + ';frontend-build'),
         '--add-binary', ($Ffmpeg.Ffmpeg + ';bin'),
         '--add-binary', ($Ffmpeg.Ffprobe + ';bin'),
+        '--exclude-module', 'tkinter',
+        '--exclude-module', 'unittest',
+        '--exclude-module', 'pydoc',
+        '--exclude-module', 'test',
+        '--exclude-module', 'webview.platforms.cocoa',
+        '--exclude-module', 'webview.platforms.gtk',
+        '--exclude-module', 'webview.platforms.qt',
+        '--exclude-module', 'webview.platforms.android',
+        '--exclude-module', 'webview.platforms.mshtml',
         '--collect-submodules', 'app',
         '--collect-submodules', 'worker.app',
-        '--collect-submodules', 'webview',
+        '--collect-submodules', 'webview.platforms.edgechromium',
+        '--collect-submodules', 'webview.platforms.winforms',
+        '--collect-data', 'webview',
         '--hidden-import', 'shared.local_runtime',
         '--hidden-import', 'shared.subprocess_utils',
         '--hidden-import', 'celery.backends.cache',
@@ -317,15 +342,28 @@ try {
         '--hidden-import', 'worker.app.startup_tests',
         (Join-Path $PSScriptRoot 'desktop_app.py')
     )
-    Write-Host 'Building the portable Windows executable...'
+    Write-Host "Building the Windows executable ($bundleMode)..."
     & $VenvPython @pyinstallerArgs
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE." }
 
-    $builtExecutable = Join-Path $DistDir '8mblocal.exe'
+    $builtExecutable = if ($OneDir) {
+        Join-Path $DistDir '8mblocal\8mblocal.exe'
+    } else {
+        Join-Path $DistDir '8mblocal.exe'
+    }
     if (-not (Test-Path -LiteralPath $builtExecutable -PathType Leaf)) {
         throw "PyInstaller did not create $builtExecutable."
     }
     Invoke-AuthenticodeSigning -Path $builtExecutable
+    if ($OneDir) {
+        Write-Host "Built onedir bundle: $(Split-Path -Parent $builtExecutable)"
+        if ($OutputDir) {
+            $resolvedOutput = [IO.Path]::GetFullPath($OutputDir)
+            New-Item -ItemType Directory -Force -Path $resolvedOutput | Out-Null
+            Copy-Item -LiteralPath (Split-Path -Parent $builtExecutable) -Destination (Join-Path $resolvedOutput '8mblocal') -Recurse -Force
+        }
+        return
+    }
 
     $installerPath = $null
     $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue

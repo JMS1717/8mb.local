@@ -25,8 +25,9 @@ from shared.subprocess_utils import hidden_process_kwargs
 MAX_AUTO_CONCURRENCY = 12
 GPU_MEMORY_HEADROOM_MB = 2048
 GPU_MEMORY_PER_JOB_MB = 512
-ADAPTIVE_GATE_REFRESH_SECONDS = 2.0
-ADAPTIVE_LEASE_TTL_SECONDS = 3600
+ADAPTIVE_GATE_REFRESH_SECONDS = 5.0
+ADAPTIVE_LEASE_TTL_SECONDS = 90
+ADAPTIVE_LEASE_REFRESH_SECONDS = 20.0
 ADAPTIVE_REDIS_KEY = "8mblocal:adaptive:encode"
 
 
@@ -39,11 +40,13 @@ def _nvidia_inventory() -> list[dict[str, Any]]:
         result = subprocess.run(
             [
                 "nvidia-smi",
-                "--query-gpu=name,memory.total,memory.free",
+                "--query-gpu=name,memory.total,memory.free,driver_version",
                 "--format=csv,noheader,nounits",
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
             check=False,
             **hidden_process_kwargs(),
@@ -53,18 +56,19 @@ def _nvidia_inventory() -> list[dict[str, Any]]:
     if result.returncode != 0:
         return []
     inventory: list[dict[str, Any]] = []
-    for line in result.stdout.splitlines():
+    for line in (result.stdout or "").splitlines():
         parts = [part.strip() for part in line.split(",")]
         if len(parts) < 3:
             continue
         try:
-            inventory.append(
-                {
-                    "name": parts[0],
-                    "memory_total_mb": max(0, int(float(parts[1]))),
-                    "memory_free_mb": max(0, int(float(parts[2]))),
-                }
-            )
+            entry: dict[str, Any] = {
+                "name": parts[0],
+                "memory_total_mb": max(0, int(float(parts[1]))),
+                "memory_free_mb": max(0, int(float(parts[2]))),
+            }
+            if len(parts) >= 4 and parts[3]:
+                entry["driver_version"] = parts[3]
+            inventory.append(entry)
         except ValueError:
             continue
     return inventory
@@ -78,6 +82,34 @@ def _parse_configured(value: object) -> int | None:
         return max(1, min(20, int(text)))
     except (TypeError, ValueError):
         return None
+
+
+def _consumer_nvenc_cap(gpu: dict[str, Any]) -> int | None:
+    """Cap consumer GeForce NVENC auto-concurrency to avoid session overflow."""
+    name = str(gpu.get("name") or "").lower()
+    if not name:
+        return None
+    if any(token in name for token in (
+        "quadro", "tesla", "l4", "l40", "a10", "a40", "a100", "h100", "h200",
+        "rtx a", "rtx pro", "ada generation",
+    )):
+        return None
+    is_geforce = "geforce" in name
+    has_driver = bool(gpu.get("driver_version"))
+    if not is_geforce and not (has_driver and ("gtx" in name or "rtx" in name)):
+        return None
+    driver_raw = str(gpu.get("driver_version") or "").strip()
+    major: int | None = None
+    if driver_raw:
+        try:
+            major = int(driver_raw.split(".", 1)[0])
+        except ValueError:
+            major = None
+    if major is not None and major >= 550:
+        return 8
+    if major is not None and major < 550:
+        return 5
+    return 6
 
 
 def _gpu_total_limit(total_mb: int) -> int:
@@ -126,10 +158,11 @@ def auto_worker_concurrency() -> int:
         else:
             live_vram_limit = tier_limit
         memory_limit = _available_ram_limit(available_gb, gpu=True)
-        return max(
-            1,
-            min(MAX_AUTO_CONCURRENCY, tier_limit, live_vram_limit, memory_limit),
-        )
+        limits = [MAX_AUTO_CONCURRENCY, tier_limit, live_vram_limit, memory_limit]
+        consumer_cap = _consumer_nvenc_cap(gpu)
+        if consumer_cap is not None:
+            limits.append(consumer_cap)
+        return max(1, min(limits))
 
     cpu_limit = max(1, physical_cpus // 4)
     memory_limit = _available_ram_limit(available_gb, gpu=False)
@@ -203,7 +236,7 @@ return 0
             0.01,
             float(lease_refresh_seconds)
             if lease_refresh_seconds is not None
-            else min(60.0, ADAPTIVE_LEASE_TTL_SECONDS / 3),
+            else ADAPTIVE_LEASE_REFRESH_SECONDS,
         )
         self._condition = threading.Condition()
         self._active = 0

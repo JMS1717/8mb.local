@@ -11,6 +11,7 @@ environment variable has been renamed.
 from __future__ import annotations
 
 import logging
+import logging.handlers
 import os
 
 from pydantic import Field
@@ -26,7 +27,7 @@ class Settings(BaseSettings):
     BACKEND_PORT: int = Field(default=8001)
 
     # --- Authentication ---
-    AUTH_ENABLED: bool = Field(default=True)
+    AUTH_ENABLED: bool = Field(default=False)
     AUTH_USER: str = Field(default="admin")
     AUTH_PASS: str = Field(default="changeme")
 
@@ -65,8 +66,9 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = Field(default="INFO")
     LOG_FILE: str = Field(default="")
 
-    # --- Frontend ---
+    # --- Frontend / CORS ---
     PUBLIC_BACKEND_URL: str = Field(default="")
+    CORS_ALLOW_ORIGINS: str = Field(default="")
 
     class Config:
         env_file = ".env"
@@ -97,7 +99,14 @@ def configure_logging() -> None:
         try:
             log_path = os.path.abspath(settings.LOG_FILE)
             os.makedirs(os.path.dirname(log_path), exist_ok=True)
-            handlers.append(logging.FileHandler(log_path, encoding="utf-8"))
+            handlers.append(
+                logging.handlers.RotatingFileHandler(
+                    log_path,
+                    maxBytes=10 * 1024 * 1024,
+                    backupCount=5,
+                    encoding="utf-8",
+                )
+            )
         except OSError:
             # A read-only log path must never prevent the app from starting.
             pass

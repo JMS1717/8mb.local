@@ -62,12 +62,28 @@ def cpu_filter_chain(filters: list[str] | None) -> list[str]:
     return [",".join(converted)] if converted else []
 
 
-def replace_bitrate_args(command: list[str], video_kbps: int) -> list[str]:
-    """Return a command with all video bitrate/VBV values adjusted."""
-    maxrate = int(video_kbps * 1.2)
-    bufsize = int(video_kbps * 2.0)
+CONSTANT_QUALITY_OPTIONS = frozenset({"-crf", "-cq", "-cq:v"})
+
+
+def replace_bitrate_args(
+    command: list[str],
+    video_kbps: int,
+    *,
+    maxrate_mult: float = 1.2,
+    bufsize_mult: float = 2.0,
+    strip_cq: bool = False,
+) -> list[str]:
+    """Return a command with all video bitrate/VBV values adjusted.
+
+    When ``strip_cq`` is enabled, conflicting constant-quality flags
+    (``-crf``, ``-cq``, ``-cq:v``) are dropped so target-size retries always
+    honor the new ``-b:v`` budget.
+    """
+    vb = max(48, int(video_kbps))
+    maxrate = int(vb * maxrate_mult)
+    bufsize = int(vb * bufsize_mult)
     replacements = {
-        "-b:v": f"{video_kbps}k",
+        "-b:v": f"{vb}k",
         "-maxrate": f"{maxrate}k",
         "-bufsize": f"{bufsize}k",
     }
@@ -75,6 +91,9 @@ def replace_bitrate_args(command: list[str], video_kbps: int) -> list[str]:
     i = 0
     while i < len(command):
         token = command[i]
+        if strip_cq and token in CONSTANT_QUALITY_OPTIONS and i + 1 < len(command):
+            i += 2
+            continue
         if token in replacements and i + 1 < len(command):
             updated.extend([token, replacements[token]])
             i += 2

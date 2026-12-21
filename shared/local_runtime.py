@@ -342,6 +342,8 @@ def record_worker_event(task_id: str, event: dict[str, Any]) -> None:
         "fallback_occurred", "fallback_stage", "fallback_reason", "decoder",
     )
     kind = str(event.get("type") or "log")
+    existing = task_snapshot(task_id)
+    current_state = existing["state"] if existing else None
     task_state = {
         "progress": "PROGRESS",
         "log": "STARTED",
@@ -349,6 +351,9 @@ def record_worker_event(task_id: str, event: dict[str, Any]) -> None:
         "error": "FAILURE",
         "canceled": "CANCELED",
     }.get(kind)
+    if kind == "log" and current_state in {"PROGRESS", "SUCCESS", "FAILURE", "CANCELED"}:
+        # Never downgrade an active PROGRESS or terminal task back to STARTED on log lines.
+        task_state = current_state
     info = dict(event)
     if kind == "done":
         # Keep the fields consumed by the download route at the top level of
@@ -364,7 +369,8 @@ def record_worker_event(task_id: str, event: dict[str, Any]) -> None:
         ):
             if stats.get(key) is not None:
                 info[key] = stats[key]
-        info.setdefault("progress", 100.0)
+        info["progress"] = 100.0
+        info["phase"] = "done"
         info.setdefault("detail", "done")
     elif kind == "telemetry":
         telemetry = event.get("telemetry") if isinstance(event.get("telemetry"), dict) else {}

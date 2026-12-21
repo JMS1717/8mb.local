@@ -7,10 +7,9 @@
  * colocated with its UI.
  */
 
-import { env } from '$env/dynamic/public';
 import type { CompressStats } from './types';
 
-const RAW = (env.PUBLIC_BACKEND_URL as string | undefined) || '';
+const RAW = (import.meta.env.PUBLIC_BACKEND_URL as string | undefined) || '';
 const BACKEND = RAW && RAW.trim() !== '' ? RAW.replace(/\/$/, '') : '';
 
 // ---------------------------------------------------------------------------
@@ -85,12 +84,8 @@ export function openProgressStream(
 	taskId: string,
 	auth?: { user: string; pass: string }
 ): EventSource {
-	let sseUrl: string;
-	if (BACKEND) {
-		sseUrl = `${BACKEND}/api/stream/${taskId}`;
-	} else {
-		sseUrl = `/api/stream/${taskId}`;
-	}
+	const encoded = encodeURIComponent(taskId);
+	const sseUrl = BACKEND ? `${BACKEND}/api/stream/${encoded}` : `/api/stream/${encoded}`;
 
 	// Native EventSource cannot set an Authorization header. Let the browser's
 	// HTTP Basic-auth challenge/cache handle this request; putting credentials

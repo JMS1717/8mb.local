@@ -7,6 +7,7 @@ FROM nvidia/cuda:12.2.0-devel-ubuntu22.04 AS ffmpeg-build
 ENV DEBIAN_FRONTEND=noninteractive
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
     apt-get update && apt-get install -y --no-install-recommends \
     build-essential nasm yasm cmake meson ninja-build pkg-config git wget ca-certificates \
     libnuma-dev libx264-dev libx265-dev libvpx-dev libopus-dev \
@@ -20,7 +21,7 @@ WORKDIR /build
 # requires vaGetDriverNameByIndex (VA-API 1.15+). Build a current libva so
 # QSV can bind the requested /dev/dri render node instead of failing before
 # the Intel implementation is loaded.
-ARG LIBVA_VERSION=2.21.0
+ARG LIBVA_VERSION=2.22.0
 RUN git clone --depth 1 --branch ${LIBVA_VERSION} https://github.com/intel/libva.git && \
     meson setup libva/build libva --prefix=/usr/local --libdir=lib \
       -Dwith_x11=yes -Dwith_wayland=yes -Dwith_glx=no && \
@@ -73,19 +74,27 @@ RUN git clone --depth 1 --branch sdk/12.1 https://github.com/FFmpeg/nv-codec-hea
 # Canonical upstream is on GitLab (the GitHub mirror has no release tags).
 # Must match FFmpeg's bundled libsvtav1.c: FFmpeg 6.1.x targets SVT-AV1 2.x API;
 # SVT 3.x changed ``svt_av1_enc_init_handle`` and breaks the build.
-ARG SVTAV1_VERSION=v2.2.1
+ARG SVTAV1_VERSION=v4.1.0
 RUN git clone --depth 1 --branch ${SVTAV1_VERSION} https://gitlab.com/AOMediaCodec/SVT-AV1.git && \
     cd SVT-AV1/Build && \
     cmake .. -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local && \
     cmake --build . -j"$(nproc)" && cmake --install . && ldconfig && \
     cd /build && rm -rf SVT-AV1
 
+# Ubuntu 22.04 ships dav1d 0.9.2; FFmpeg 8.1 requires dav1d >= 1.0.0.
+ARG DAV1D_VERSION=1.5.5
+RUN git clone --depth 1 --branch ${DAV1D_VERSION} https://code.videolan.org/videolan/dav1d.git && \
+    meson setup dav1d/build dav1d --prefix=/usr/local --libdir=lib \
+      --buildtype=release -Denable_tools=false -Denable_tests=false && \
+    meson compile -C dav1d/build -j"$(nproc)" && \
+    meson install -C dav1d/build && ldconfig && rm -rf dav1d
+
 # Build FFmpeg with NVIDIA NVENC, Intel oneVPL QSV, Linux VAAPI, and CPU encoders
-RUN git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-6.1.1 && \
-        cd ffmpeg-6.1.1 && \
+RUN git clone --depth 1 --branch n8.1.4 https://github.com/FFmpeg/FFmpeg.git ffmpeg-8.1.4 && \
+        cd ffmpeg-8.1.4 && \
                 ./configure \
       --enable-nonfree --enable-gpl \
-      --enable-cuda-nvcc --enable-libnpp --enable-nvenc --enable-libvpl --enable-vaapi --enable-libdrm \
+      --enable-cuda-nvcc --enable-nvenc --enable-libvpl --enable-vaapi --enable-libdrm \
       --enable-libx264 --enable-libx265 --enable-libvpx --enable-libopus --enable-libaom --enable-libsvtav1 --enable-libdav1d \
       --extra-cflags=-I/usr/local/cuda/include \
       --extra-ldflags=-L/usr/local/cuda/lib64 \
@@ -94,10 +103,10 @@ RUN git clone --depth 1 --branch n6.1.1 https://github.com/FFmpeg/FFmpeg.git ffm
     # Strip binaries to reduce size
     strip --strip-all /usr/local/bin/ffmpeg /usr/local/bin/ffprobe && \
     # Clean up build artifacts
-        cd .. && rm -rf ffmpeg-6.1.1 nv-codec-headers /build
+        cd .. && rm -rf ffmpeg-8.1.4 nv-codec-headers /build
 
 # Stage 2: Build Frontend
-FROM node:20-alpine AS frontend-build
+FROM node:22-alpine AS frontend-build
 
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json* ./
@@ -119,29 +128,17 @@ RUN npm run build && \
 # This avoids shipping the full CUDA toolkit/runtime library tree.
 FROM ubuntu:22.04
 
-# Build metadata. scripts/set-version.ps1 keeps the default synchronized with
-# the root VERSION file; release builders override these values explicitly.
-ARG BUILD_VERSION=143.0.0.0
-ENV APP_VERSION=${BUILD_VERSION}
-ARG BUILD_COMMIT=unknown
-ENV BUILD_COMMIT=${BUILD_COMMIT}
-ARG BUILD_TIMESTAMP=unknown
-ARG BUILD_REPOSITORY=https://github.com/JMS1717/8mb.local
-LABEL org.opencontainers.image.version=${BUILD_VERSION} \
-      org.opencontainers.image.revision=${BUILD_COMMIT} \
-      org.opencontainers.image.created=${BUILD_TIMESTAMP} \
-      org.opencontainers.image.source=${BUILD_REPOSITORY}
-
 ENV DEBIAN_FRONTEND=noninteractive
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    rm -f /etc/apt/apt.conf.d/docker-clean && \
     apt-get update && apt-get install -y --no-install-recommends \
     python3.10 python3-pip supervisor redis-server \
     libopus0 libx264-163 libx265-199 libvpx7 libnuma1 \
-    libaom3 libdav1d5 libva2 libva-drm2 libdrm2 libmfx1 libmfx-gen1.2 \
+    libaom3 libva2 libva-drm2 libdrm2 libmfx1 libmfx-gen1.2 \
     mesa-va-drivers intel-media-va-driver vainfo \
     && apt-get clean && rm -rf /tmp/*
 
@@ -151,13 +148,9 @@ COPY --from=ffmpeg-build /usr/local/bin/ffprobe /usr/local/bin/ffprobe
 # FFmpeg links these NPP components for the existing NVIDIA scale_npp path.
 # CUDA driver libraries and NVENC/NVDEC implementations are supplied by the
 # NVIDIA Container Toolkit from the host at runtime.
-COPY --from=ffmpeg-build /usr/local/cuda-12.2/targets/x86_64-linux/lib/libnppc.so* /usr/local/lib/
-COPY --from=ffmpeg-build /usr/local/cuda-12.2/targets/x86_64-linux/lib/libnppig.so* /usr/local/lib/
-COPY --from=ffmpeg-build /usr/local/cuda-12.2/targets/x86_64-linux/lib/libnppicc.so* /usr/local/lib/
-COPY --from=ffmpeg-build /usr/local/cuda-12.2/targets/x86_64-linux/lib/libnppidei.so* /usr/local/lib/
-COPY --from=ffmpeg-build /usr/local/cuda-12.2/targets/x86_64-linux/lib/libnppif.so* /usr/local/lib/
 # SVT-AV1 is built from source in ffmpeg-build (not Ubuntu packages)
 COPY --from=ffmpeg-build /usr/local/lib/libSvtAv1Enc.so* /usr/local/lib/
+COPY --from=ffmpeg-build /usr/local/lib/libdav1d.so* /usr/local/lib/
 # Intel oneVPL dispatcher built above (the GPU implementation is supplied by
 # the runtime's libmfx-gen package and uses /dev/dri on Linux hosts).
 COPY --from=ffmpeg-build /usr/local/lib/libvpl.so* /usr/local/lib/
@@ -184,10 +177,10 @@ WORKDIR /app
 # Install Python dependencies (single consolidated requirements)
 COPY requirements.txt /app/requirements.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install --no-cache-dir -r /app/requirements.txt && \
+    pip3 install --upgrade "pip>=24.0,<27" && \
+    pip3 install -r /app/requirements.txt && \
     rm /app/requirements.txt && \
-    # Remove pip cache and unnecessary files
-    find /usr/local/lib/python3.10 -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true && \
+    (find /usr/local/lib/python3.10 -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true) && \
     find /usr/local/lib/python3.10 -type f -name '*.pyc' -delete && \
     find /usr/local/lib/python3.10 -type f -name '*.pyo' -delete
 
@@ -198,12 +191,6 @@ COPY shared /app/shared
 
 # Copy pre-built frontend
 COPY --from=frontend-build /frontend/build /app/frontend-build
-
-# Embed build metadata for runtime introspection
-RUN echo "Version: ${APP_VERSION}" > /app/VERSION && \
-    echo "Commit: ${BUILD_COMMIT}" >> /app/VERSION && \
-    echo -n "Built: " >> /app/VERSION && date -u +%FT%TZ >> /app/VERSION && \
-    echo "FFmpeg: $(ffmpeg -version | head -n1)" >> /app/VERSION
 
 # Create necessary directories
 RUN mkdir -p /app/uploads /app/outputs /var/log/supervisor /var/lib/redis /var/log/redis
@@ -228,12 +215,30 @@ COPY entrypoint.sh /app/entrypoint.sh
 RUN sed -i 's/\r$//' /app/entrypoint.sh \
     && chmod +x /app/entrypoint.sh
 
+# Build metadata placed late to preserve layer caching across version bumps.
+# scripts/set-version.ps1 keeps the default synchronized with root VERSION.
+ARG BUILD_VERSION=144.0.0.0
+ENV APP_VERSION=${BUILD_VERSION}
+ARG BUILD_COMMIT=unknown
+ENV BUILD_COMMIT=${BUILD_COMMIT}
+ARG BUILD_TIMESTAMP=unknown
+ARG BUILD_REPOSITORY=https://github.com/JMS1717/8mb.local
+LABEL org.opencontainers.image.version=${BUILD_VERSION} \
+      org.opencontainers.image.revision=${BUILD_COMMIT} \
+      org.opencontainers.image.created=${BUILD_TIMESTAMP} \
+      org.opencontainers.image.source=${BUILD_REPOSITORY}
+
+# Embed build metadata for runtime introspection
+RUN echo "Version: ${APP_VERSION}" > /app/VERSION && \
+    echo "Commit: ${BUILD_COMMIT}" >> /app/VERSION && \
+    echo -n "Built: " >> /app/VERSION && date -u +%FT%TZ >> /app/VERSION && \
+    echo "FFmpeg: $(ffmpeg -version | head -n1)" >> /app/VERSION
+
 EXPOSE 8001
 
-# Expose a real container health signal for Compose/orchestrators.  This only
-# checks the API process; codec/device readiness remains available through
-# /api/system/encoder-tests and the startup probe cache.
+# Expose a real container health signal for Compose/orchestrators. Checks
+# /readyz (returns 200 when API and Redis are ready, 503 otherwise).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3).read()"
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=3).read()"
 
 ENTRYPOINT ["/app/entrypoint.sh"]

@@ -15,6 +15,16 @@ export type CodecOption = {
   group: CodecGroup;
 };
 
+export const CODEC_GROUPS: Array<{ key: CodecGroup; label: string }> = [
+  { key: 'nvidia', label: 'NVIDIA NVENC' },
+  { key: 'intel', label: 'Intel Quick Sync' },
+  { key: 'amd', label: 'AMD AMF' },
+  { key: 'windows', label: 'Windows Media Foundation' },
+  { key: 'apple', label: 'Apple VideoToolbox' },
+  { key: 'vaapi', label: 'Linux VAAPI' },
+  { key: 'cpu', label: 'CPU / Software' },
+];
+
 export const CODEC_DEFINITIONS: CodecOption[] = [
   { value: 'av1_nvenc', label: 'AV1 (NVIDIA)', group: 'nvidia' },
   { value: 'hevc_nvenc', label: 'HEVC (H.265, NVIDIA)', group: 'nvidia' },
@@ -76,12 +86,40 @@ export function codecIcon(group: CodecGroup): string {
   return '⚪';
 }
 
+/** Normalize backend hardware_type or codec group to a canonical vendor token. */
+function normalizeGroupOrHardware(value: string): CodecGroup {
+  const v = String(value || '').trim().toLowerCase();
+  if (v.includes('nvidia') || v.includes('nvenc') || v.includes('cuda')) return 'nvidia';
+  if (v.includes('intel') || v.includes('qsv')) return 'intel';
+  if (v.includes('amf')) return 'amd';
+  if (v.includes('vaapi')) return 'vaapi';
+  if (v === 'amd') return 'amd';
+  if (v.includes('windows') || v === 'mf' || v.includes('_mf')) return 'windows';
+  if (v.includes('apple') || v.includes('videotoolbox') || v === 'macos') return 'apple';
+  return 'cpu';
+}
+
 export function codecColor(group: string): string {
-  if (group === 'nvidia') return '#22c55e';
-  if (group === 'intel') return '#60a5fa';
-  if (group === 'amd') return '#f87171';
-  if (group === 'vaapi') return '#c084fc';
-  if (group === 'windows') return '#38bdf8';
-  if (group === 'apple') return '#d1d5db';
+  const normalized = normalizeGroupOrHardware(group);
+  if (normalized === 'nvidia') return '#22c55e';
+  if (normalized === 'intel') return '#60a5fa';
+  if (normalized === 'amd') return '#f87171';
+  if (normalized === 'vaapi') return '#c084fc';
+  if (normalized === 'windows') return '#38bdf8';
+  if (normalized === 'apple') return '#d1d5db';
   return '#9ca3af';
+}
+
+export function formatHardwareType(hwType: string): string {
+  const v = String(hwType || '').trim().toLowerCase();
+  if (!v || v === 'cpu') return 'CPU';
+  if (v === 'nvidia' || v === 'nvenc') return 'NVIDIA NVENC';
+  if (v === 'intel_qsv' || v === 'qsv' || v === 'intel') return 'Intel QSV';
+  if (v === 'amd_amf' || v === 'amf') return 'AMD AMF';
+  if (v === 'amd_vaapi') return 'AMD VAAPI';
+  if (v === 'intel_vaapi') return 'Intel VAAPI';
+  if (v === 'vaapi') return 'VAAPI';
+  if (v === 'windows' || v === 'mf' || v === 'windows_mf') return 'Windows MF';
+  if (v === 'apple' || v === 'videotoolbox') return 'Apple VideoToolbox';
+  return v.toUpperCase().replace(/_/g, ' ');
 }
