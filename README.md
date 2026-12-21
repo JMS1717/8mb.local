@@ -201,7 +201,7 @@ flowchart LR
 |-------|-----------|------|
 | Frontend | SvelteKit + Vite | Drag-and-drop UI, size estimates, SSE progress/logs, download |
 | Backend API | FastAPI | Accepts uploads, runs ffprobe, relays SSE, serves downloads |
-| Worker | Celery + FFmpeg 6.1.1 | Compression with NVENC/QSV/VAAPI or CPU; parses `ffmpeg -progress` |
+| Worker | Celery + FFmpeg 8.1.4 | Compression with NVENC/QSV/VAAPI or CPU; parses `ffmpeg -progress` |
 | Broker | Redis | Celery broker and pub/sub transport for progress events |
 
 **Data & files**
@@ -500,7 +500,7 @@ docker stop 8mblocal && docker rm 8mblocal
 3. **Optional: open Advanced Options**
    - **Video Codec**: AV1 (best quality, RTX 40/50), HEVC (H.265), or H.264 (widest compatibility)
    - **Audio Codec**: Opus (default) or AAC — MP4 containers auto-switch to AAC
-   - **Speed/Quality**: NVENC presets P1 (fastest) through P7 (best quality), default P4 Balanced
+   - **Speed/Quality**: NVENC presets P1 (fastest) through P7 (best quality), default P3 Fast
    - **Container**: MP4 (most compatible) or MKV (best with Opus audio)
    - **Tune**: HQ (default), Low Latency, Ultra-Low Latency, or Lossless
    - **Resolution**: Set max width/height to downscale while preserving aspect ratio
