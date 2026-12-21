@@ -97,9 +97,37 @@ def normalize_color_metadata(info: Mapping[str, Any] | None) -> dict[str, str]:
     return normalized
 
 
-def source_color_metadata_args(info: Mapping[str, Any] | None) -> list[str]:
-    """Build safe FFmpeg output options from normalized source metadata."""
+_HDR_TRANSFERS = frozenset({"smpte2084", "arib-std-b67"})
+
+
+def is_hdr_metadata(info: Mapping[str, Any] | None) -> bool:
+    """Return True when source transfer metadata signals PQ or HLG HDR."""
+    if not info:
+        return False
+    transfer = normalize_color_metadata_value(
+        "video_color_transfer", info.get("video_color_transfer")
+    )
+    return transfer in _HDR_TRANSFERS
+
+
+def source_color_metadata_args(
+    info: Mapping[str, Any] | None,
+    *,
+    preserve_hdr: bool = True,
+) -> list[str]:
+    """Build safe FFmpeg output options from normalized source metadata.
+
+    When ``preserve_hdr`` is False and the source is HDR (PQ/HLG), emit BT.709
+    SDR metadata tags instead so 8-bit outputs are never mislabeled as HDR.
+    """
     normalized = normalize_color_metadata(info)
+    if not preserve_hdr and normalized.get("video_color_transfer") in _HDR_TRANSFERS:
+        return [
+            "-color_range", normalized.get("video_color_range", "tv"),
+            "-colorspace", "bt709",
+            "-color_primaries", "bt709",
+            "-color_trc", "bt709",
+        ]
     args: list[str] = []
     for option, field in _COLOR_OPTIONS:
         value = normalized.get(field)

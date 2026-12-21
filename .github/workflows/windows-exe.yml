@@ -92,6 +92,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Could not recover the verified ARM64 binaries.' }
 
       - name: Configure Authenticode release signing
+        id: code_signing
         if: inputs.release_signing == 'require-authenticode'
         shell: pwsh
         env:
@@ -106,11 +107,13 @@ jobs:
           }
           $certificate = Join-Path $env:RUNNER_TEMP '8mblocal-code-signing.pfx'
           [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:CODE_SIGNING_PFX_BASE64))
-          "WINDOWS_SIGNING_PFX_FILE=$certificate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          "WINDOWS_SIGNING_PFX_PASSWORD=$env:CODE_SIGNING_PFX_PASSWORD" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "pfx_file=$certificate" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Build, install, and exercise the release
         shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX_FILE: ${{ steps.code_signing.outputs.pfx_file }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ inputs.release_signing == 'require-authenticode' && secrets.WINDOWS_CODE_SIGNING_PFX_PASSWORD || '' }}
         run: .\windows\test-release.ps1 -Build -Install -Architecture '${{ matrix.architecture }}' -ExpectedVersion '${{ steps.version.outputs.full }}'
 
       - name: Build Microsoft Store MSIX
@@ -156,3 +159,12 @@ jobs:
             dist/8mblocal_${{ steps.version.outputs.full }}_${{ matrix.architecture }}.msix
             dist/SHA256SUMS-${{ matrix.architecture }}.txt
           if-no-files-found: error
+
+      - name: Remove temporary code-signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $certificate = Join-Path $env:RUNNER_TEMP '8mblocal-code-signing.pfx'
+          if (Test-Path -LiteralPath $certificate) {
+            Remove-Item -LiteralPath $certificate -Force
+          }

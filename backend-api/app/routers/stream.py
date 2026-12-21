@@ -8,7 +8,7 @@ import time
 from typing import AsyncGenerator
 
 import orjson
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 
 from ..auth import basic_auth
@@ -69,7 +69,61 @@ def _terminal_or_progress_event(task_id: str) -> dict | None:
     return None
 
 
-async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
+_CRITICAL_EVENT_TYPES = {"done", "error", "canceled", "telemetry", "connected"}
+_QUEUE_MAXSIZE = 128
+
+
+def _event_type(payload: str) -> str | None:
+    try:
+        value = orjson.loads(payload)
+        if isinstance(value, dict):
+            return value.get("type")
+    except Exception:
+        pass
+    return None
+
+
+async def _enqueue_bounded(queue: asyncio.Queue[str], payload: str) -> None:
+    """Enqueue an SSE frame while bounding memory.
+
+    On overflow, drop the oldest non-critical ``log``/``progress``/``ping``
+    frame so terminal/telemetry events are never lost.
+    """
+    try:
+        queue.put_nowait(payload)
+        return
+    except asyncio.QueueFull:
+        pass
+
+    incoming_critical = _event_type(payload) in _CRITICAL_EVENT_TYPES
+    buffered: list[str] = []
+    dropped = False
+    while True:
+        try:
+            item = queue.get_nowait()
+        except asyncio.QueueEmpty:
+            break
+        if not dropped and _event_type(item) not in _CRITICAL_EVENT_TYPES:
+            dropped = True
+            continue
+        buffered.append(item)
+    for item in buffered:
+        try:
+            queue.put_nowait(item)
+        except asyncio.QueueFull:
+            break
+
+    if dropped:
+        try:
+            queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            if incoming_critical:
+                await queue.put(payload)
+    elif incoming_critical:
+        await queue.put(payload)
+
+
+async def _sse_event_generator(task_id: str, request: Request | None = None) -> AsyncGenerator[bytes, None]:
     """SSE stream combining Redis pubsub messages with periodic heartbeats.
 
     Heartbeats help keep connections alive across proxies that drop idle SSE.
@@ -78,13 +132,13 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
     pubsub = redis.pubsub()
     await pubsub.subscribe(channel)
 
-    queue: asyncio.Queue[str] = asyncio.Queue()
+    queue: asyncio.Queue[str] = asyncio.Queue(maxsize=_QUEUE_MAXSIZE)
 
-    await queue.put(orjson.dumps({"type": "connected", "task_id": task_id, "ts": time.time()}).decode())
+    await _enqueue_bounded(queue, orjson.dumps({"type": "connected", "task_id": task_id, "ts": time.time()}).decode())
     try:
         replay = await asyncio.to_thread(_terminal_or_progress_event, task_id)
         if replay is not None:
-            await queue.put(orjson.dumps(replay).decode())
+            await _enqueue_bounded(queue, orjson.dumps(replay).decode())
         # Also replay the durable queue snapshot. This covers deployments
         # where the Celery result backend has not yet refreshed, while keeping
         # Redis Pub/Sub as a live transport rather than the source of truth.
@@ -94,7 +148,7 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
             if isinstance(durable, dict):
                 telemetry = _telemetry_from_info(durable)
                 if telemetry:
-                    await queue.put(orjson.dumps({
+                    await _enqueue_bounded(queue, orjson.dumps({
                         "type": "telemetry",
                         "task_id": task_id,
                         "telemetry": telemetry,
@@ -112,13 +166,13 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
                 if logger.isEnabledFor(logging.DEBUG):
                     preview = data[:120] if isinstance(data, str) else data
                     logger.debug("[SSE %s] redis: %s", task_id[:8], preview)
-                await queue.put(str(data))
+                await _enqueue_bounded(queue, str(data))
         except asyncio.CancelledError:
             pass
         except Exception as e:
             logger.error("[SSE %s] pubsub error: %s", task_id[:8], e)
             try:
-                await queue.put(orjson.dumps({"type": "error", "message": f"[SSE] pubsub error: {e}"}).decode())
+                await _enqueue_bounded(queue, orjson.dumps({"type": "error", "message": f"[SSE] pubsub error: {e}"}).decode())
             except Exception:
                 pass
 
@@ -127,7 +181,7 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
             while True:
                 await asyncio.sleep(20)
                 try:
-                    await queue.put(orjson.dumps({"type": "ping", "ts": time.time()}).decode())
+                    await _enqueue_bounded(queue, orjson.dumps({"type": "ping", "ts": time.time()}).decode())
                 except Exception:
                     pass
         except asyncio.CancelledError:
@@ -138,7 +192,13 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
     try:
         logger.info("[SSE %s] stream opened", task_id[:8])
         while True:
-            data = await queue.get()
+            if request is not None and await request.is_disconnected():
+                logger.info("[SSE %s] client disconnected", task_id[:8])
+                return
+            try:
+                data = await asyncio.wait_for(queue.get(), timeout=1.0)
+            except asyncio.TimeoutError:
+                continue
             if logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
                     "[SSE %s] yield %s",
@@ -146,11 +206,7 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
                     data[:120] if len(data) > 120 else data,
                 )
             yield f"data: {data}\n\n".encode()
-            try:
-                event_type = orjson.loads(data).get("type")
-            except Exception:
-                event_type = None
-            if event_type in {"done", "error", "canceled"}:
+            if _event_type(data) in {"done", "error", "canceled"}:
                 return
     finally:
         logger.info("[SSE %s] stream closed", task_id[:8])
@@ -162,9 +218,9 @@ async def _sse_event_generator(task_id: str) -> AsyncGenerator[bytes, None]:
 
 
 @router.get("/api/stream/{task_id}", dependencies=[Depends(basic_auth)])
-async def stream(task_id: str):
+async def stream(task_id: str, request: Request):
     return StreamingResponse(
-        _sse_event_generator(task_id),
+        _sse_event_generator(task_id, request),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -100,11 +100,16 @@ jobs:
       - name: Stage signed artifacts and checksums
         shell: bash
         run: |
+          version_major="$(tr -d '\r\n ' < VERSION | cut -d. -f1)"
+          if [[ ! "$version_major" =~ ^[0-9]+$ ]]; then
+            echo "VERSION does not start with a numeric major version: $version_major" >&2
+            exit 1
+          fi
           mkdir -p dist/android-release
-          cp android/app/build/outputs/apk/release/app-release.apk dist/android-release/8mblocal-143-android.apk
-          cp android/app/build/outputs/bundle/release/app-release.aab dist/android-release/8mblocal-143-android.aab
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/android-release/8mblocal-${version_major}-android.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "dist/android-release/8mblocal-${version_major}-android.aab"
           cd dist/android-release
-          sha256sum 8mblocal-143-android.apk 8mblocal-143-android.aab > SHA256SUMS-android.txt
+          sha256sum "8mblocal-${version_major}-android.apk" "8mblocal-${version_major}-android.aab" > SHA256SUMS-android.txt
 
       - uses: actions/upload-artifact@v4
         with:

@@ -1,5 +1,46 @@
 # Changelog
 
+## [v144] - 2026-12-21
+
+### Faster, more accurate compression
+
+- Tuned default hardware bitrate limits and headroom so clips fit under the
+  target size on the first pass instead of triggering extra retries.
+- Switched the default preset to `p3` (faster balanced mode, ~34% faster than
+  `p4` with virtually identical quality) and moved heavier lookahead/multipass
+  settings to `p5` and above.
+- Added a one-click suggestion on the main page to enable Auto-resolution and a
+  30 fps cap when a video's target bitrate is tight or very low.
+- Kept standard MP4 `+faststart` and `hvc1` tagging by default for reliable
+  Discord desktop, mobile, and web playback.
+- Upgraded the Docker video stack (`FFmpeg n8.1.4`, `SVT-AV1 v4.1.0`,
+  `dav1d 1.5.5`, `libva 2.22.0`), trimmed image size from ~1.01 GB to ~574 MB,
+  and preserved NVIDIA driver `535.x` compatibility.
+
+### Refreshed interface & usability
+
+- Unified the dark-indigo design across Compress, Batch, Queue, History,
+  Settings, GPU Support, video preview, and a new error page.
+- Replaced the favicon and top-left header icon with a matching geometric `8`
+  mark (mirrored to the Android adaptive launcher icon).
+- Fixed the inverted icon on the empty Compression History screen and removed a
+  duplicate estimate strip on the main page.
+- Added live header/tab progress indicators, built-in preview and trim controls,
+  faster Settings navigation, and clearer empty states.
+
+### Reliability & platform parity
+
+- Fixed hardware codec selection on older GPUs, fork-safe worker caches,
+  UTF-8 subprocess handling, audio-only trimming/extensions, and stall watchdogs.
+- Improved batch ZIP speed, queue polling speed, cleanup safety, startup checks,
+  and graceful container shutdowns.
+- Ported progressive retry logic, floor detection, friendly error hints,
+  25% auto-audio cap, and updated adaptive launcher icon to Android (pending
+  Gradle build and device testing).
+- Synchronized all platform versions to `144.0.0.0`.
+
+---
+
 ## [v143] - Unreleased
 
 ### Native ARM and mobile platforms

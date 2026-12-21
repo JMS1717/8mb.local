@@ -14,9 +14,8 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        BUILD_VERSION: "${APP_VERSION:-143.0.0.0}"
-    image: jms1717/8mblocal:vaapi
-    container_name: 8mblocal
+        BUILD_VERSION: "${APP_VERSION:-144.0.0.0}"
+    image: jms1717/8mblocal:latest
     ports:
       - "8001:8001"
     # Keep the VAAPI profile's auto/memory upload behavior RAM-preferred too.
@@ -46,4 +45,5 @@ services:
       - TMPDIR=/app/uploads/.tmp
       - VAAPI_DEVICE=${VAAPI_DEVICE:-}
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-auto}
+    stop_grace_period: 35s
     restart: unless-stopped

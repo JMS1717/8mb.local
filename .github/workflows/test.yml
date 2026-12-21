@@ -29,11 +29,11 @@ jobs:
       - name: Run backend HTTP smoke tests
         env:
           PYTHONPATH: backend-api:worker:.
-        run: python -m unittest discover -s backend-api/tests -v
+        run: python -m pytest backend-api/tests -v
       - name: Run shared local-runtime tests
         env:
           PYTHONPATH: .
-        run: python -m unittest discover -s shared/tests -v
+        run: python -m pytest shared/tests -v
       - name: Run repository release regressions
         env:
           PYTHONPATH: .
@@ -42,7 +42,7 @@ jobs:
         env:
           LOCAL_RUNTIME: "1"
           PYTHONPATH: backend-api:worker:.
-        run: python -m unittest discover -s backend-api/tests -p 'test_local_celery.py' -v
+        run: python -m pytest backend-api/tests/test_local_celery.py -v
 
   frontend:
     runs-on: ubuntu-latest

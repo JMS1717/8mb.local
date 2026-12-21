@@ -179,13 +179,14 @@ def add_history_entry(
     return entry
 
 
-def get_history(limit: Optional[int] = None) -> List[Dict[str, Any]]:
-    """Get compression history"""
+def get_history(limit: Optional[int] = None, offset: int = 0) -> List[Dict[str, Any]]:
+    """Get compression history with optional pagination."""
     history = _read_history()
-
-    if limit and limit > 0:
+    start = max(0, int(offset or 0))
+    if start:
+        history = history[start:]
+    if limit is not None and limit > 0:
         return history[:limit]
-
     return history
 
 

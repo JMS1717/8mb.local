@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.annotation.RequiresApi
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MimeTypes
@@ -91,6 +92,7 @@ import com.jms1717.eightmblocal.history.HistoryDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToLong
 
 private val Page = Color(0xFF030712)
 private val CardColor = Color(0xFF111827)
@@ -105,10 +107,40 @@ private val TextMuted = Color(0xFF9CA3AF)
 
 @UnstableApi
 class MainActivity : ComponentActivity() {
+    private var sharedUris by mutableStateOf<List<Uri>>(emptyList())
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { EightMbLocalApp() }
+        handleIncomingIntent(intent)
+        setContent {
+            EightMbLocalApp(
+                sharedUris = sharedUris,
+                onConsumeSharedUris = { sharedUris = emptyList() },
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val incoming = when (intent.action) {
+            Intent.ACTION_SEND -> listOfNotNull(
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java),
+            )
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat
+                .getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                .orEmpty()
+            else -> emptyList()
+        }
+        if (incoming.isNotEmpty()) {
+            sharedUris = incoming
+        }
     }
 }
 
@@ -124,7 +156,10 @@ private data class PickedVideo(val uri: Uri, val name: String)
 
 @Composable
 @UnstableApi
-private fun EightMbLocalApp() {
+private fun EightMbLocalApp(
+    sharedUris: List<Uri> = emptyList(),
+    onConsumeSharedUris: () -> Unit = {},
+) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var inputUri by remember { mutableStateOf<Uri?>(null) }
     var inputName by remember { mutableStateOf("No video selected") }
@@ -153,6 +188,7 @@ private fun EightMbLocalApp() {
     var availableCodecs by remember { mutableStateOf<List<CodecChoice>>(emptyList()) }
     var selectedMime by remember { mutableStateOf(MimeTypes.VIDEO_H264) }
     var status by remember { mutableStateOf("Choose a video to begin") }
+    var statusIsError by remember { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(0) }
     var running by remember { mutableStateOf(false) }
     var lastOutput by remember { mutableStateOf<Uri?>(null) }
@@ -163,6 +199,32 @@ private fun EightMbLocalApp() {
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) {}
+    LaunchedEffect(sharedUris) {
+        if (sharedUris.isEmpty() || running) return@LaunchedEffect
+        if (sharedUris.size == 1) {
+            val uri = sharedUris.first()
+            inputUri = uri
+            inputName = displayName(context, uri)
+            batchQueue = emptyList()
+            status = "Shared video ready to compress"
+            statusIsError = false
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            batchQueue = sharedUris.map { PickedVideo(it, displayName(context, it)) }
+            inputUri = batchQueue.first().uri
+            inputName = batchQueue.first().name
+            askWhereToSave = false
+            status = "${batchQueue.size} shared videos ready for automatic batch compression"
+            statusIsError = false
+        } else {
+            val uri = sharedUris.first()
+            inputUri = uri
+            inputName = displayName(context, uri)
+            batchQueue = emptyList()
+            status = "Shared video ready (batch requires Android 10+)"
+            statusIsError = false
+        }
+        onConsumeSharedUris()
+    }
     LaunchedEffect(Unit) {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -197,6 +259,7 @@ private fun EightMbLocalApp() {
             inputName = displayName(context, uri)
             batchQueue = emptyList()
             status = "Ready to compress"
+            statusIsError = false
         }
     }
     val batchPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { uris ->
@@ -206,6 +269,7 @@ private fun EightMbLocalApp() {
             inputName = batchQueue.first().name
             askWhereToSave = false
             status = "${batchQueue.size} videos ready for automatic batch compression"
+            statusIsError = false
         }
     }
 
@@ -230,12 +294,13 @@ private fun EightMbLocalApp() {
                 .putExtra(CompressionService.EXTRA_KEEP_AUDIO, keepAudio || audioOnly)
                 .putExtra(CompressionService.EXTRA_AUDIO_ONLY, audioOnly)
                 .putExtra(CompressionService.EXTRA_ALLOW_SOFTWARE_FALLBACK, allowSoftwareFallback)
-                .putExtra(CompressionService.EXTRA_TRIM_START_MS, ((trimStart.toDoubleOrNull() ?: 0.0) * 1000).toLong())
-                .putExtra(CompressionService.EXTRA_TRIM_END_MS, trimEnd.toDoubleOrNull()?.times(1000)?.toLong() ?: -1L)
+                .putExtra(CompressionService.EXTRA_TRIM_START_MS, ((trimStart.toDoubleOrNull() ?: 0.0) * 1000.0).roundToLong())
+                .putExtra(CompressionService.EXTRA_TRIM_END_MS, trimEnd.toDoubleOrNull()?.let { (it * 1000.0).roundToLong() } ?: -1L)
             ContextCompat.startForegroundService(context, intent)
             running = true
             progress = 0
             status = "Starting hardware encoder…"
+            statusIsError = false
     }
     val videoOutputPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("video/mp4"),
@@ -265,6 +330,7 @@ private fun EightMbLocalApp() {
                 val state = intent.getStringExtra(CompressionService.EXTRA_STATE).orEmpty()
                 progress = intent.getIntExtra(CompressionService.EXTRA_PROGRESS, 0)
                 status = intent.getStringExtra(CompressionService.EXTRA_MESSAGE).orEmpty()
+                statusIsError = state == "error"
                 if (state in listOf("completed", "error", "cancelled")) running = false
                 if (state == "completed") {
                     lastOutput = intent.getStringExtra(CompressionService.EXTRA_OUTPUT)?.let(Uri::parse)
@@ -287,6 +353,7 @@ private fun EightMbLocalApp() {
                             } else {
                                 batchQueue = emptyList()
                                 status = "Batch stopped: could not create the next output"
+                                statusIsError = true
                             }
                         } else {
                             status = "Batch completed • all outputs saved"
@@ -582,6 +649,7 @@ private fun EightMbLocalApp() {
                                     pendingOutput = false
                                     if (output == null) {
                                         status = "Could not create a media output; enable Ask where to save."
+                                        statusIsError = true
                                     } else {
                                         inputUri?.let { startCompression(it, output, true) }
                                     }
@@ -595,7 +663,11 @@ private fun EightMbLocalApp() {
                             colors = ButtonDefaults.buttonColors(containerColor = Indigo),
                         ) { Text(if (audioOnly) "♫  Extract and save audio" else "⚡  Compress and save", fontWeight = FontWeight.Bold) }
                     }
-                    Text(status, color = if (status.contains("error", true)) Amber else TextMuted, fontSize = 13.sp)
+                    Text(
+                        status,
+                        color = if (statusIsError || status.contains("error", true)) Amber else TextMuted,
+                        fontSize = 13.sp,
+                    )
                     lastOutput?.let { uri ->
                         OutlinedButton(
                             onClick = { previewOutput = uri to lastOutputAudio },

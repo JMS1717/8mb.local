@@ -1,6 +1,7 @@
 """Compress and queue management route handlers."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
@@ -22,6 +23,13 @@ from ..models import CompressRequest, JobMetadata, QueueStatusResponse
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["compress"])
+
+
+def _fetch_celery_result(task_id: str) -> tuple[str, dict]:
+    res = celery_app.AsyncResult(task_id)
+    state = res.state
+    meta = res.info if isinstance(res.info, dict) else {}
+    return state, meta
 
 
 @router.post("/api/compress", dependencies=[Depends(basic_auth)])
@@ -73,7 +81,8 @@ async def compress(req: CompressRequest):
         task_id, req.video_codec, req.target_size_mb, input_path.name, output_path.name,
     )
     try:
-        task = celery_app.send_task(
+        task = await asyncio.to_thread(
+            celery_app.send_task,
             "worker.worker.compress_video",
             task_id=task_id,
             kwargs=dict(
@@ -108,7 +117,7 @@ async def compress(req: CompressRequest):
         # by unlinking a possibly active source here.
         try:
             await redis.set(f"cancel:{task_id}", "1", ex=3600)
-            celery_app.control.revoke(task_id, terminate=False)
+            await asyncio.to_thread(celery_app.control.revoke, task_id, terminate=False)
         except Exception:
             pass
         logger.exception("compress: failed to enqueue task %s", task_id)
@@ -132,7 +141,7 @@ async def cancel_job(task_id: str):
             # The worker polls cancel:<task_id> and owns FFmpeg shutdown and
             # partial-output cleanup. Hard-killing the Celery child can bypass
             # that cleanup, so revoke queued delivery without termination.
-            celery_app.control.revoke(task_id, terminate=False)
+            await asyncio.to_thread(celery_app.control.revoke, task_id, terminate=False)
             logger.debug("cancel_job: celery revoke sent for %s", task_id)
         except Exception as e:
             logger.warning("cancel_job: celery revoke failed for %s: %s", task_id, e)
@@ -151,9 +160,17 @@ async def clear_queue():
         cancelled_count = 0
         removed_count = 0
         
-        for task_id in job_ids:
+        raw_values = []
+        if job_ids:
+            keys = [f"job:{tid}" for tid in job_ids]
+            mget = getattr(redis, "mget", None)
+            if callable(mget):
+                raw_values = await mget(keys)
+            else:
+                raw_values = await asyncio.gather(*(redis.get(k) for k in keys))
+
+        for task_id, job_data in zip(job_ids, raw_values):
             try:
-                job_data = await redis.get(f"job:{task_id}")
                 if job_data:
                     job_meta = JobMetadata(**orjson.loads(job_data))
                     
@@ -164,7 +181,7 @@ async def clear_queue():
                             orjson.dumps({"type": "log", "message": "Queue cleared - job cancelled"}).decode()
                         )
                         try:
-                            celery_app.control.revoke(task_id, terminate=False)
+                            await asyncio.to_thread(celery_app.control.revoke, task_id, terminate=False)
                         except Exception:
                             pass
                         cancelled_count += 1
@@ -191,18 +208,36 @@ async def queue_status():
     """Get current queue status showing all active, queued, and recently completed jobs."""
     try:
         job_ids = await redis.zrange("jobs:active", 0, -1)
-        
+        now = time.time()
         jobs = []
-        for task_id in job_ids:
+
+        if job_ids:
+            keys = [f"job:{tid}" for tid in job_ids]
+            mget = getattr(redis, "mget", None)
+            if callable(mget):
+                raw_values = await mget(keys)
+            else:
+                raw_values = await asyncio.gather(*(redis.get(k) for k in keys))
+        else:
+            raw_values = []
+
+        for task_id, job_data in zip(job_ids, raw_values):
             try:
-                job_data = await redis.get(f"job:{task_id}")
-                if job_data:
-                    job_meta = JobMetadata(**orjson.loads(job_data))
-                    if job_meta.state in ('queued', 'running'):
+                if not job_data:
+                    continue
+                job_meta = JobMetadata(**orjson.loads(job_data))
+                if job_meta.state in ('queued', 'running'):
+                    last_update = max(
+                        float(job_meta.last_progress_update or 0.0),
+                        float(job_meta.started_at or 0.0),
+                        float(job_meta.created_at or 0.0),
+                    )
+                    # Only fall back to Celery result polling when the worker
+                    # has not pushed a recent durable update (>10s old).
+                    if (now - last_update) > 10.0:
+                        before = job_meta.dict()
                         try:
-                            res = celery_app.AsyncResult(task_id)
-                            celery_state = res.state
-                            meta = res.info if isinstance(res.info, dict) else {}
+                            celery_state, meta = await asyncio.to_thread(_fetch_celery_result, task_id)
                             for telemetry_key in (
                                 'requested_encoder', 'resolved_encoder', 'actual_encoder',
                                 'hardware_used', 'hardware_device', 'fallback_occurred',
@@ -210,7 +245,7 @@ async def queue_status():
                             ):
                                 if meta.get(telemetry_key) is not None:
                                     setattr(job_meta, telemetry_key, meta[telemetry_key])
-                            
+
                             if celery_state == 'PENDING':
                                 job_meta.state = 'queued'
                                 job_meta.phase = 'queued'
@@ -218,7 +253,7 @@ async def queue_status():
                                 job_meta.state = 'running'
                                 old_progress = job_meta.progress
                                 job_meta.progress = meta.get('progress', job_meta.progress)
-                                
+
                                 if 'phase' in meta:
                                     job_meta.phase = meta['phase']
                                 elif job_meta.progress < 95:
@@ -227,10 +262,10 @@ async def queue_status():
                                     job_meta.phase = 'finalizing'
                                 else:
                                     job_meta.phase = 'done'
-                                
+
                                 if not job_meta.started_at:
                                     job_meta.started_at = time.time()
-                                
+
                                 now_ts = time.time()
                                 if job_meta.progress > old_progress and job_meta.progress > 0:
                                     job_meta.last_progress_update = now_ts
@@ -238,7 +273,7 @@ async def queue_status():
                                     if job_meta.progress < 100:
                                         estimated_total_time = elapsed / (job_meta.progress / 100.0)
                                         job_meta.estimated_completion_time = job_meta.started_at + estimated_total_time
-                                
+
                             elif celery_state == 'SUCCESS':
                                 job_meta.state = 'completed'
                                 job_meta.progress = 100.0
@@ -260,16 +295,17 @@ async def queue_status():
                                 if not job_meta.completed_at:
                                     job_meta.completed_at = time.time()
                                 job_meta.error = None
-                            
-                            await redis.setex(f"job:{task_id}", 86400, orjson.dumps(job_meta.dict()).decode())
+
+                            if job_meta.dict() != before:
+                                await redis.setex(f"job:{task_id}", 86400, orjson.dumps(job_meta.dict()).decode())
                         except Exception:
                             pass
-                    
-                    jobs.append(job_meta)
+
+                jobs.append(job_meta)
             except Exception as e:
                 logger.warning(f"Failed to load job {task_id}: {e}")
                 continue
-        
+
         now = time.time()
         for job in jobs:
             if job.state in ('completed', 'failed', 'canceled') and job.completed_at:

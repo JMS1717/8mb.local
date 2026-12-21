@@ -48,6 +48,23 @@ export function clearActiveJobId(taskId?: string): void {
  * stream the output without duplicating it in the WebView process.
  */
 export async function downloadFile(url: string, fallbackName?: string): Promise<void> {
+	// Preflight with HEAD so 404/401/500 responses fail loudly instead of silently
+	// triggering a broken browser download and falsely marking auto-download done.
+	const headRes = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+	if (headRes.status === 405) {
+		// Older backend without HEAD route: proceed with direct browser download.
+		triggerBrowserDownload(url, fallbackName);
+		return;
+	}
+	if (!headRes.ok) {
+		if (headRes.status === 401 || headRes.status === 403) {
+			throw new Error('Authentication required to download this file. Please sign in and try again.');
+		}
+		if (headRes.status === 404) {
+			throw new Error('Output file was not found on the server (it may have expired or been removed).');
+		}
+		throw new Error(`Download failed (HTTP ${headRes.status}). Please try again.`);
+	}
 	triggerBrowserDownload(url, fallbackName);
 }
 

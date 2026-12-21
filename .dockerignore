@@ -17,6 +17,7 @@ env/
 
 # Node
 node_modules/
+**/node_modules/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -48,6 +49,11 @@ settings.json
 history.json
 .env
 *.mp4
+windows/ffmpeg
+release-packages/
+dist-v144/
+ender3_pro_backup
+sd_card_backup_original
 
 # Docs
 README.md

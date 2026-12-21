@@ -48,7 +48,8 @@ def _ffmpeg_has_nvenc(env: dict[str, str]) -> bool:
     try:
         res = subprocess.run(
             ["ffmpeg", "-hide_banner", "-encoders"],
-            capture_output=True, text=True, timeout=5, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=5, env=env,
             **hidden_process_kwargs(),
         )
         out = (res.stdout or "") + "\n" + (res.stderr or "")
@@ -68,7 +69,8 @@ def _wait_for_nv_runtime_ready(
     try:
         res = subprocess.run(
             ["ffmpeg", "-hide_banner", "-encoders"],
-            capture_output=True, text=True, timeout=5, env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=5, env=env,
             **hidden_process_kwargs(),
         )
         if res.returncode == 0:
@@ -136,7 +138,8 @@ def test_decoder(decoder_name: str, hw_flags: List[str]) -> Tuple[bool, str]:
         create_cmd.append(test_file)
         logger.debug("test_decoder: seed-encode cmd = %s", " ".join(create_cmd))
         seed = subprocess.run(
-            create_cmd, capture_output=True, text=True, timeout=10, env=get_gpu_env(),
+            create_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=10, env=get_gpu_env(),
             **hidden_process_kwargs(),
         )
         if seed.returncode != 0:
@@ -149,24 +152,22 @@ def test_decoder(decoder_name: str, hw_flags: List[str]) -> Tuple[bool, str]:
         attempts = 5
         delay = 1.0
         result = None
+        transient_errors = ("cuinit(0)", "no device", "cannot load")
         for i in range(1, attempts + 1):
             result = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=10, env=get_gpu_env(),
+                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=10, env=get_gpu_env(),
                 **hidden_process_kwargs(),
             )
             stderr_lower = (result.stderr or "").lower()
-            if result.returncode != 0:
-                break
-            if any(
-                err in stderr_lower for err in ["cuinit(0)", "no device", "cannot load"]
-            ):
-                logger.warning(
-                    f"Decode init failed (attempt {i}/{attempts}). Retrying in {delay:.0f}s"
-                )
-                import time
-                time.sleep(delay)
-                delay = min(delay * 2, 8.0)
-                continue
+            if result.returncode != 0 and any(err in stderr_lower for err in transient_errors):
+                if i < attempts:
+                    logger.warning(
+                        f"Decode init failed (attempt {i}/{attempts}). Retrying in {delay:.0f}s"
+                    )
+                    time.sleep(delay)
+                    delay = min(delay * 2, 8.0)
+                    continue
             break
         if result is None:
             return False, "Decode did not execute"
@@ -227,6 +228,8 @@ def test_encoder_init(encoder_name: str, hw_flags: List[str]) -> Tuple[bool, str
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15 if (encoder_name in QSV_ENCODERS or encoder_name in VAAPI_ENCODERS) else 8,
             env=get_gpu_env(),
             **hidden_process_kwargs(),
@@ -281,15 +284,14 @@ def test_encoder_init(encoder_name: str, hw_flags: List[str]) -> Tuple[bool, str
         return False, f"Exception: {str(e)}"
 
 
-def is_encoder_available(encoder_name: str) -> bool:
+def is_encoder_available(encoder_name: str, encoder_output: str | None = None) -> bool:
     """Check if encoder is available in ffmpeg -encoders list."""
     try:
-        result = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-encoders"],
-            capture_output=True, text=True, timeout=2, env=get_gpu_env(),
-            **hidden_process_kwargs(),
-        )
-        for line in result.stdout.split("\n"):
+        if encoder_output is None:
+            from .hw_detect import get_ffmpeg_inventory
+
+            encoder_output = get_ffmpeg_inventory("-encoders")
+        for line in (encoder_output or "").split("\n"):
             if encoder_name in line:
                 parts = [p for p in line.split() if p]
                 if encoder_name in parts:
@@ -394,13 +396,16 @@ def run_startup_tests(hw_info: dict[str, Any]) -> Dict[str, bool]:
         "Encoder validation: type=%s vaapi_device=%s candidates=%s",
         hw_type, hw_info.get("vaapi_device"), ", ".join(test_codecs),
     )
+    from .hw_detect import get_ffmpeg_inventory
+
+    encoder_inventory = get_ffmpeg_inventory("-encoders", force_refresh=True)
     cache: Dict[str, bool] = {}
     test_results: dict[str, tuple[str, str, bool | None, str, bool]] = {}
 
     for codec in test_codecs:
         try:
             actual_encoder, _v_flags, init_hw_flags = map_codec_to_hw(codec, hw_info)
-            if not is_encoder_available(actual_encoder):
+            if not is_encoder_available(actual_encoder, encoder_output=encoder_inventory):
                 cache[f"{actual_encoder}:{':'.join(init_hw_flags)}"] = False
                 test_results[codec] = (actual_encoder, "UNAVAILABLE", None, "Not in ffmpeg -encoders", False)
                 logger.warning("[%s] unavailable in ffmpeg build", codec)
@@ -415,9 +420,11 @@ def run_startup_tests(hw_info: dict[str, Any]) -> Dict[str, bool]:
             cache_key = f"{actual_encoder}:{':'.join(init_hw_flags)}"
             encode_passed, encode_message = test_encoder_init(actual_encoder, init_hw_flags)
             cache[cache_key] = encode_passed
+            # W-P1-9: Encoder availability depends strictly on encode_passed,
+            # never on whether optional CUVID hardware decoding succeeded.
             test_results[codec] = (
                 actual_encoder,
-                "PASS" if encode_passed and (decode_passed is None or decode_passed) else "FAIL",
+                "PASS" if encode_passed else "FAIL",
                 decode_passed,
                 encode_message,
                 encode_passed,
@@ -492,9 +499,8 @@ def run_startup_tests(hw_info: dict[str, Any]) -> Dict[str, bool]:
             )
         ])
         for codec, (actual_encoder, status, decode_status, message, encode_passed) in test_results.items():
-            overall_passed = status == "PASS"
             redis_client.setex(
-                f"encoder_test:{codec}", 2592000, "1" if overall_passed else "0"
+                f"encoder_test:{codec}", 2592000, "1" if encode_passed else "0"
             )
             redis_client.setex(
                 f"encoder_test_json:{codec}",

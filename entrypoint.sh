@@ -6,12 +6,23 @@ log() {
   echo "[entrypoint] $ts $*"
 }
 
-# Ensure NVIDIA library paths are available
+# Ensure NVIDIA library paths and capabilities are available while keeping
+# source-built /usr/local/lib ahead of distro /usr/lib/*-linux-gnu libraries.
+export NVIDIA_VISIBLE_DEVICES="${NVIDIA_VISIBLE_DEVICES:-all}"
+export NVIDIA_DRIVER_CAPABILITIES="${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility}"
 for libdir in /usr/local/nvidia/lib64 /usr/local/nvidia/lib /usr/local/cuda/lib64 /usr/lib/wsl/lib; do
   if [ -d "$libdir" ]; then
     case ":${LD_LIBRARY_PATH:-}:" in
       *:"$libdir":*) ;;
       *) export LD_LIBRARY_PATH="${libdir}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+    esac
+  fi
+done
+for libdir in /usr/lib/x86_64-linux-gnu /usr/lib/aarch64-linux-gnu; do
+  if [ -d "$libdir" ]; then
+    case ":${LD_LIBRARY_PATH:-}:" in
+      *:"$libdir":*) ;;
+      *) export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}${libdir}" ;;
     esac
   fi
 done

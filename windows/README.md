@@ -25,8 +25,11 @@ For most Windows users, the Microsoft Store MSIX is the recommended install:
 Microsoft signs the certified package, installation does not require an
 administrator, updates are automatic, and uninstall is handled by Windows.
 The portable executable and Inno Setup installer remain available for offline,
-Store-disabled, and all-users installations. All three variants share and
-preserve the same `%LOCALAPPDATA%\8mb.local` user data directory.
+Store-disabled, and all-users installations. The portable executable and Inno
+Setup installer share `%LOCALAPPDATA%\8mb.local`; because the MSIX package uses
+standard Windows filesystem virtualization, Store installs isolate writes under
+`%LOCALAPPDATA%\Packages\<PackageFamilyName>\LocalCache\Local\8mb.local`
+(for `jms1717.8mb.local`) rather than sharing the unpackaged directory.
 
 The app binds only to `127.0.0.1` and disables authentication by default for
 that local-only process. The native window uses Microsoft's Edge WebView2

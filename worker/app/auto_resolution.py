@@ -3,6 +3,23 @@ from __future__ import annotations
 from typing import Optional, Tuple
 
 
+_CODEC_EFFICIENCY_MULTIPLIER: dict[str, float] = {
+    "h264": 1.0,
+    "hevc": 0.72,
+    "h265": 0.72,
+    "av1": 0.58,
+}
+
+
+def _codec_bpp_multiplier(codec: Optional[str]) -> float:
+    value = str(codec or "h264").lower()
+    if "av1" in value:
+        return _CODEC_EFFICIENCY_MULTIPLIER["av1"]
+    if "hevc" in value or "265" in value:
+        return _CODEC_EFFICIENCY_MULTIPLIER["hevc"]
+    return _CODEC_EFFICIENCY_MULTIPLIER["h264"]
+
+
 def choose_auto_resolution(
     orig_width: Optional[int],
     orig_height: Optional[int],
@@ -10,128 +27,121 @@ def choose_auto_resolution(
     target_video_kbps: float,
     min_height: int = 240,
     explicit_target_height: Optional[int] = None,
+    fps: Optional[float] = None,
+    codec: Optional[str] = None,
 ) -> Tuple[Optional[int], Optional[int]]:
     """
-    Choose a reasonable target resolution (width,height) given original dimensions,
-    original and target video bitrate. The heuristic aims to maintain a minimum
-    bits-per-pixel-per-second (bpp) quality and avoid pointlessly encoding high
-    resolutions at starvation bitrates.
+    Choose a reasonable target resolution constraint given original display
+    dimensions, target video bitrate, and optional FPS/codec efficiency.
 
-    Inputs:
-      - orig_width, orig_height: original dimensions (optional)
-      - orig_video_kbps: source video bitrate if known
-      - target_video_kbps: video bitrate budget after audio (kbps)
-      - min_height: do not go below this height (default 240)
-      - explicit_target_height: if provided, clamp to this height (e.g., 1080)
-
-    Returns (max_width, max_height) for ffmpeg scale filter, or (None,None) to keep original.
+    The ladder is evaluated against the **short edge** (``min(w, h)``) so
+    portrait phone videos (e.g. 1080x1920) are classified as 1080p rather than
+    1920p. Returns ``(max_width, max_height)`` for FFmpeg scaling, or
+    ``(None, None)`` when keeping the original resolution is best.
     """
     if not orig_width or not orig_height or orig_width <= 0 or orig_height <= 0:
-        # Without dimensions, cannot auto-scale
         return (None, None)
 
-    # If user explicitly requested a height, respect it (but not below min)
-    if explicit_target_height:
-        h = max(min_height, int(explicit_target_height))
-        return (None, h)
+    is_portrait = orig_height > orig_width
+    short_edge = min(int(orig_width), int(orig_height))
+    min_short = max(2, int(min_height))
 
-    # Define common ladder heights (progressive downscale)
+    # If user explicitly requested a target short edge / height, respect it (no upscale).
+    if explicit_target_height:
+        target = max(min_short, int(explicit_target_height))
+        if target >= short_edge:
+            return (None, None)
+        return (target, None) if is_portrait else (None, target)
+
+    if target_video_kbps <= 0:
+        if short_edge <= min_short:
+            return (None, None)
+        return (min_short, None) if is_portrait else (None, min_short)
+
+    # Common short-edge ladder (progressive downscale)
     ladder = [2160, 1440, 1080, 720, 480, 360, 240]
 
-    # Use a less aggressive heuristic:
-    # - Prefer keeping original unless target density is clearly low
-    # - Limit drop to 1-2 rungs unless severely starved
-    MIN_OK = 550         # preferred density threshold (kbps per MPix)
-    MIN_FALLBACK = 350   # acceptable floor in severe cases
+    # Adjust target density thresholds by FPS (normalized to 30fps) and codec efficiency.
+    eff_fps = float(fps) if fps and fps > 0 else 30.0
+    eff_fps = max(15.0, min(eff_fps, 120.0))
+    fps_scale = (eff_fps / 30.0) ** 0.5
+    codec_mult = _codec_bpp_multiplier(codec)
 
-    # Compute current megapixels (per frame)
-    orig_mp = (orig_width * orig_height) / 1_000_000.0
-    if orig_mp <= 0:
+    # Bits-per-pixel thresholds expressed as equivalent kbps per MPix @ 30fps H.264
+    MIN_OK = 550.0 * fps_scale * codec_mult
+    MIN_FALLBACK = 350.0 * fps_scale * codec_mult
+    EXTREME_FLOOR = 220.0 * fps_scale * codec_mult
+
+    def dims_for_short(s: int) -> tuple[float, float]:
+        scale = min(1.0, float(s) / float(short_edge))
+        return orig_width * scale, orig_height * scale
+
+    def mp_for_short(s: int) -> float:
+        w, h = dims_for_short(s)
+        return (w * h) / 1_000_000.0
+
+    def density_for_short(s: int) -> float:
+        mp = mp_for_short(s)
+        return float(target_video_kbps) / mp if mp > 0 else 0.0
+
+    def bpp_for_short(s: int) -> float:
+        w, h = dims_for_short(s)
+        denom = w * h * eff_fps
+        return (float(target_video_kbps) * 1000.0) / denom if denom > 0 else 0.0
+
+    orig_density = density_for_short(short_edge)
+    # Keep original dimensions whenever density is comfortably above MIN_OK
+    # (or equivalent codec-adjusted bpp >= 0.045).
+    if orig_density >= (MIN_OK * 1.15) or bpp_for_short(short_edge) >= (0.045 * codec_mult):
         return (None, None)
 
-    # If original bitrate known, compare density; otherwise derive purely from target
-    # Choose the largest height whose megapixel count keeps kbps_per_mpix above threshold.
-    def height_to_mp(h: int) -> float:
-        # keep aspect ratio using height only; width scales proportionally
-        return (orig_width * (h / orig_height) * h) / 1_000_000.0
-
-    # If target_video_kbps is 0 (mute or tiny target), don't upscale
-    if target_video_kbps <= 0:
-        return (None, min_height)
-
-    # Determine how far we're allowed to drop based on density at original
-    kbps_per_mpix_orig = target_video_kbps / orig_mp
-    # Find index of original rung (first ladder height <= original height)
     try:
-        orig_idx = next(i for i, h in enumerate(ladder) if h <= orig_height)
+        orig_idx = next(i for i, s in enumerate(ladder) if s <= short_edge)
     except StopIteration:
         orig_idx = len(ladder) - 1
 
-    if kbps_per_mpix_orig >= (MIN_OK + 300):
-        # Plenty of bitrate density: keep original height
-        return (None, ladder[orig_idx])
-    elif kbps_per_mpix_orig >= MIN_OK:
+    if orig_density >= MIN_OK:
         allowed_drop = 1
-    elif kbps_per_mpix_orig >= MIN_FALLBACK:
+    elif orig_density >= MIN_FALLBACK:
         allowed_drop = 2
     else:
-        allowed_drop = len(ladder)  # unconstrained drop in severe starvation
+        allowed_drop = len(ladder)
 
-    # Find the first height meeting MIN_OK; else MIN_FALLBACK; else min rung
-    chosen_h: Optional[int] = None
-    for h in ladder:
-        if h > orig_height:
+    chosen_short: Optional[int] = None
+    for s in ladder:
+        if s > short_edge:
             continue
-        mp = height_to_mp(h)
-        if mp <= 0:
-            continue
-        d = target_video_kbps / mp
-        if d >= MIN_OK:
-            chosen_h = h
+        if density_for_short(s) >= MIN_OK:
+            chosen_short = s
             break
-    if chosen_h is None:
-        for h in ladder:
-            if h > orig_height:
+    if chosen_short is None:
+        for s in ladder:
+            if s > short_edge:
                 continue
-            mp = height_to_mp(h)
-            if mp <= 0:
-                continue
-            d = target_video_kbps / mp
-            if d >= MIN_FALLBACK:
-                chosen_h = h
+            if density_for_short(s) >= MIN_FALLBACK:
+                chosen_short = s
                 break
-    if chosen_h is None:
-        chosen_h = min_height
+    if chosen_short is None:
+        chosen_short = min_short
 
-    # Limit how many rungs we drop from the original rung
     try:
-        rec_idx = ladder.index(chosen_h)
+        rec_idx = ladder.index(chosen_short)
     except ValueError:
         rec_idx = orig_idx
     max_drop_idx = min(orig_idx + allowed_drop, len(ladder) - 1)
     limited_idx = min(rec_idx, max_drop_idx)
-    limited_h = max(ladder[limited_idx], min_height)
+    limited_short = max(ladder[limited_idx], min_short)
 
-    # Soft floor preferences: prefer 1080p/720p when feasible
-    # Only drop below 720p when absolutely required (extremely starved density)
-    def d_for(h: int) -> float:
-        mp = height_to_mp(h)
-        return target_video_kbps / mp if mp > 0 else 0.0
+    # Soft floor preferences: keep 1080p for >=1440p sources when density is viable;
+    # keep 720p for >=720p sources unless severely starved.
+    if short_edge >= 1440 and limited_short < 1080:
+        if density_for_short(1080) >= MIN_FALLBACK:
+            limited_short = 1080
+    if short_edge >= 720 and limited_short < 720:
+        if density_for_short(720) >= EXTREME_FLOOR:
+            limited_short = 720
 
-    MIN_OK = 550
-    MIN_FALLBACK = 350
-    EXTREME_FLOOR = 220  # Only allow <720p if below this at 720p
+    if limited_short >= short_edge:
+        return (None, None)
 
-    # Prefer 1080p when source >= 1440p and 1080p has acceptable density
-    if orig_height >= 1440 and limited_h < 1080:
-        if d_for(1080) >= MIN_FALLBACK:
-            limited_h = 1080
-
-    # Enforce a soft 720p floor unless 720p is also severely starved
-    if orig_height >= 720 and limited_h < 720:
-        d720 = d_for(720)
-        if d720 >= EXTREME_FLOOR:
-            limited_h = 720
-
-    # Width will be derived by ffmpeg scale; return height-only constraint
-    return (None, limited_h)
+    return (limited_short, None) if is_portrait else (None, limited_short)

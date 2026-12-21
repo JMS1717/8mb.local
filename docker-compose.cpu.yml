@@ -12,7 +12,7 @@ services:
       context: .
       dockerfile: Dockerfile
       args:
-        BUILD_VERSION: "${APP_VERSION:-143.0.0.0}"
+        BUILD_VERSION: "${APP_VERSION:-144.0.0.0}"
     image: jms1717/8mblocal:latest
     ports:
       - "8001:8001"
@@ -37,4 +37,5 @@ services:
       - HISTORY_FILE=/app/state/history.json
       - TMPDIR=/app/uploads/.tmp
       - WORKER_CONCURRENCY=${WORKER_CONCURRENCY:-auto}
+    stop_grace_period: 35s
     restart: unless-stopped

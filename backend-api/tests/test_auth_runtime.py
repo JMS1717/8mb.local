@@ -13,7 +13,9 @@ from app.auth import basic_auth
 
 class TestAuthRuntime(unittest.TestCase):
     def test_live_enable_uses_credentials_stored_in_env_file(self):
-        with patch.dict(os.environ, {"AUTH_ENABLED": "true"}, clear=False), \
+        env_patch = {k: v for k, v in os.environ.items() if k not in ("AUTH_USER", "AUTH_PASS")}
+        env_patch["AUTH_ENABLED"] = "true"
+        with patch.dict(os.environ, env_patch, clear=True), \
              patch("app.auth.settings_manager.read_env_file", return_value={
                  "AUTH_USER": "stored-user",
                  "AUTH_PASS": "stored-pass",
@@ -26,7 +28,9 @@ class TestAuthRuntime(unittest.TestCase):
             basic_auth(HTTPBasicCredentials(username="stored-user", password="stored-pass"))
 
     def test_invalid_credentials_raise_401(self):
-        with patch.dict(os.environ, {"AUTH_ENABLED": "true"}, clear=False), \
+        env_patch = {k: v for k, v in os.environ.items() if k not in ("AUTH_USER", "AUTH_PASS")}
+        env_patch["AUTH_ENABLED"] = "true"
+        with patch.dict(os.environ, env_patch, clear=True), \
              patch("app.auth.settings_manager.read_env_file", return_value={
                  "AUTH_USER": "stored-user",
                  "AUTH_PASS": "stored-pass",

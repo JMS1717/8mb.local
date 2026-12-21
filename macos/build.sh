@@ -26,6 +26,19 @@ if ! "$ffmpeg_path" -y -hide_banner -loglevel error \
   echo '::warning::Hosted runner did not expose a VideoToolbox compression session; package validation continues without claiming a hardware encode.' >&2
 fi
 
+for tool in "$ffmpeg_path" "$ffprobe_path"; do
+  external_libs="$(otool -L "$tool" | tail -n +2 | grep -E '^\s*(/opt/homebrew|/usr/local)/' || true)"
+  if [[ -n "$external_libs" ]]; then
+    if [[ "${MACOS_STRICT_PORTABLE_FFMPEG:-0}" == "1" ]]; then
+      echo "Bundled binary $tool depends on non-relocatable host libraries:" >&2
+      echo "$external_libs" >&2
+      exit 1
+    fi
+    echo "::warning::Bundled binary $tool links against host dylibs (/opt/homebrew or /usr/local); distribute a statically linked/relocated FFmpeg for standalone portability." >&2
+    echo "$external_libs" >&2
+  fi
+done
+
 pushd "$repo_root/frontend" >/dev/null
 npm ci --no-audit --no-fund
 npx svelte-kit sync
@@ -41,8 +54,14 @@ venv_python="$build_root/venv/bin/python"
 "$venv_python" -m pip install -r "$repo_root/requirements.txt"
 "$venv_python" -m pip install 'pywebview==6.2.1' 'pyinstaller>=6.11,<7'
 
-rm -rf "$repo_root/dist/8mblocal.app"
-"$venv_python" -m PyInstaller --noconfirm --clean --onefile --windowed \
+signing_identity="${MACOS_SIGNING_IDENTITY:--}"
+pyinstaller_signing_args=()
+if [[ "$signing_identity" != "-" ]]; then
+  pyinstaller_signing_args=(--codesign-identity "$signing_identity")
+fi
+
+rm -rf "$repo_root/dist/8mblocal" "$repo_root/dist/8mblocal.app"
+"$venv_python" -m PyInstaller --noconfirm --clean --onedir --windowed \
   --name 8mblocal \
   --target-arch arm64 \
   --osx-bundle-identifier com.jms1717.eightmblocal \
@@ -54,9 +73,20 @@ rm -rf "$repo_root/dist/8mblocal.app"
   --add-data "$repo_root/frontend/build:frontend-build" \
   --add-binary "$ffmpeg_path:bin" \
   --add-binary "$ffprobe_path:bin" \
+  --exclude-module tkinter \
+  --exclude-module unittest \
+  --exclude-module pydoc \
+  --exclude-module test \
+  --exclude-module webview.platforms.edgechromium \
+  --exclude-module webview.platforms.winforms \
+  --exclude-module webview.platforms.gtk \
+  --exclude-module webview.platforms.qt \
+  --exclude-module webview.platforms.android \
+  --exclude-module webview.platforms.mshtml \
   --collect-submodules app \
   --collect-submodules worker.app \
-  --collect-submodules webview \
+  --collect-submodules webview.platforms.cocoa \
+  --collect-data webview \
   --hidden-import shared.local_runtime \
   --hidden-import shared.subprocess_utils \
   --hidden-import celery.backends.cache \
@@ -65,10 +95,10 @@ rm -rf "$repo_root/dist/8mblocal.app"
   --hidden-import worker.app.worker \
   --hidden-import worker.app.tasks \
   --hidden-import worker.app.startup_tests \
+  "${pyinstaller_signing_args[@]}" \
   "$repo_root/windows/desktop_app.py"
 
 app_path="$repo_root/dist/8mblocal.app"
-signing_identity="${MACOS_SIGNING_IDENTITY:--}"
 if [[ "$signing_identity" == "-" ]]; then
   codesign --force --deep --options runtime --timestamp=none --sign "$signing_identity" "$app_path"
 else

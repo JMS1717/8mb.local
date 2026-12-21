@@ -10,6 +10,7 @@ Windows AMD AMF is probed through the platform's FFmpeg encoder.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import re
@@ -54,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 _HW_CACHE: Optional[Dict[str, Any]] = None
 _HW_CACHE_LOCK = threading.RLock()
+_INVENTORY_CACHE: dict[str, str] = {}
+_INVENTORY_CACHE_LOCK = threading.RLock()
 
 
 def _reset_hw_cache_lock_after_fork() -> None:
@@ -66,8 +69,9 @@ def _reset_hw_cache_lock_after_fork() -> None:
     ``get_hw_info`` would then wait forever.  The cache itself is safe to
     inherit; only the process-local lock must be recreated.
     """
-    global _HW_CACHE_LOCK
+    global _HW_CACHE_LOCK, _INVENTORY_CACHE_LOCK
     _HW_CACHE_LOCK = threading.RLock()
+    _INVENTORY_CACHE_LOCK = threading.RLock()
 
 
 if hasattr(os, "register_at_fork"):
@@ -140,10 +144,34 @@ def _run(cmd: list[str], timeout: float) -> subprocess.CompletedProcess:
         cmd,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=timeout,
         env=get_gpu_env(),
         **hidden_process_kwargs(),
     )
+
+
+def get_ffmpeg_inventory(flag: str, *, force_refresh: bool = False) -> str:
+    """Query and cache ``ffmpeg -encoders|-decoders|-filters`` per process."""
+    with _INVENTORY_CACHE_LOCK:
+        cached = _INVENTORY_CACHE.get(flag)
+    if cached is not None and not force_refresh:
+        return cached
+    try:
+        result = _run(["ffmpeg", "-hide_banner", flag], timeout=10)
+        text = _text(result.stdout) if result.returncode == 0 else ""
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        text = ""
+    if text:
+        with _INVENTORY_CACHE_LOCK:
+            _INVENTORY_CACHE[flag] = text
+    return text
+
+
+def clear_ffmpeg_inventory_cache() -> None:
+    with _INVENTORY_CACHE_LOCK:
+        _INVENTORY_CACHE.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -425,11 +453,7 @@ def _check_nvidia() -> bool:
 
 
 def _encoder_list() -> str:
-    try:
-        result = _run(["ffmpeg", "-hide_banner", "-encoders"], timeout=10)
-        return _text(result.stdout) if result.returncode == 0 else ""
-    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
-        return ""
+    return get_ffmpeg_inventory("-encoders", force_refresh=True)
 
 
 def _choose_cpu_encoder(priority: list[str], encoder_output: str) -> str:
@@ -481,10 +505,9 @@ def detect_hw_accel() -> Dict[str, Any]:
         ]
     if os.name == "nt":
         # Native Windows hardware paths do not have Linux /dev/dri nodes.
-        if has_nvidia or any(
-            encoder in encoder_output
-            for encoder in (H264_NVENC, HEVC_NVENC, AV1_NVENC)
-        ):
+        # Gate NVENC probes on an actual NVIDIA GPU/runtime so Intel/AMD hosts
+        # do not waste timeouts probing nvenc.
+        if has_nvidia:
             candidates.extend(
                 (encoder, None, "nvidia")
                 for encoder in (H264_NVENC, HEVC_NVENC, AV1_NVENC)
@@ -521,15 +544,38 @@ def detect_hw_accel() -> Dict[str, Any]:
     tested: dict[str, bool] = {}
     encoder_devices: dict[str, str] = {}
     encoder_types: dict[str, str] = {}
-    for encoder, device, hw_type in candidates:
-        if tested.get(encoder) is True:
-            continue
-        passed = _test_encoder_on_device(encoder, device)
-        tested[encoder] = bool(passed)
-        if passed and device:
-            encoder_devices[encoder] = device
-        if passed:
-            encoder_types[encoder] = hw_type
+
+    # Group candidates by vendor/device family so independent hardware stacks
+    # probe in parallel while each vendor family runs deterministically in order.
+    groups: dict[tuple[str, str | None], list[tuple[str, str | None, str]]] = {}
+    for candidate in candidates:
+        _enc, dev, hw_t = candidate
+        groups.setdefault((hw_t, dev), []).append(candidate)
+
+    def _probe_group(items: list[tuple[str, str | None, str]]) -> list[tuple[str, str | None, str, bool]]:
+        outcomes: list[tuple[str, str | None, str, bool]] = []
+        for encoder, device, hw_type in items:
+            passed = bool(_test_encoder_on_device(encoder, device))
+            outcomes.append((encoder, device, hw_type, passed))
+        return outcomes
+
+    group_list = list(groups.values())
+    if len(group_list) > 1:
+        max_workers = min(4, len(group_list))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            all_outcomes = list(pool.map(_probe_group, group_list))
+    else:
+        all_outcomes = [_probe_group(g) for g in group_list]
+
+    for outcomes in all_outcomes:
+        for encoder, device, hw_type, passed in outcomes:
+            if tested.get(encoder) is True:
+                continue
+            tested[encoder] = passed
+            if passed and device:
+                encoder_devices[encoder] = device
+            if passed:
+                encoder_types[encoder] = hw_type
 
     result["tested_encoders"] = tested
     result["encoder_devices"] = encoder_devices
@@ -742,6 +788,7 @@ def invalidate_hw_cache() -> None:
     global _HW_CACHE
     with _HW_CACHE_LOCK:
         _HW_CACHE = None
+    clear_ffmpeg_inventory_cache()
 
 
 def refresh_hw_info() -> Dict[str, Any]:
@@ -804,22 +851,37 @@ def choose_best_codec(
             if not any(item[1] == encoder for item in candidates):
                 candidates.append((base, encoder, [], [], encoder in HW_ENCODERS))
 
+    # Pass 1: validated hardware encoders across all families (AV1 -> HEVC -> H.264)
     for base in ("av1", "hevc", "h264"):
-        base_candidates = [candidate for candidate in candidates if candidate[0] == base]
-        for c_base, encoder, flags, init_flags, is_hardware in base_candidates:
-            if encoder_passed(c_base, encoder, init_flags) is True:
-                return {
-                    "base": c_base, "encoder": encoder, "hardware": is_hardware,
-                    "flags": flags, "init_flags": init_flags,
-                }
-        for c_base, encoder, flags, init_flags, is_hardware in base_candidates:
-            if is_hardware and encoder_passed(c_base, encoder, init_flags) is None:
+        for c_base, encoder, flags, init_flags, is_hardware in candidates:
+            if c_base == base and is_hardware and encoder_passed(c_base, encoder, init_flags) is True:
                 return {
                     "base": c_base, "encoder": encoder, "hardware": True,
                     "flags": flags, "init_flags": init_flags,
                 }
-        for c_base, encoder, flags, init_flags, is_hardware in base_candidates:
-            if not is_hardware:
+
+    # Pass 2: untested hardware encoders across all families before CPU fallback
+    for base in ("av1", "hevc", "h264"):
+        for c_base, encoder, flags, init_flags, is_hardware in candidates:
+            if c_base == base and is_hardware and encoder_passed(c_base, encoder, init_flags) is None:
+                return {
+                    "base": c_base, "encoder": encoder, "hardware": True,
+                    "flags": flags, "init_flags": init_flags,
+                }
+
+    # Pass 3: validated CPU encoders (prefer fast/compatible H.264 -> HEVC -> AV1)
+    for base in ("h264", "hevc", "av1"):
+        for c_base, encoder, flags, init_flags, is_hardware in candidates:
+            if c_base == base and not is_hardware and encoder_passed(c_base, encoder, init_flags) is True:
+                return {
+                    "base": c_base, "encoder": encoder, "hardware": False,
+                    "flags": flags, "init_flags": init_flags,
+                }
+
+    # Pass 4: any remaining CPU candidate
+    for base in ("h264", "hevc", "av1"):
+        for c_base, encoder, flags, init_flags, is_hardware in candidates:
+            if c_base == base and not is_hardware:
                 return {
                     "base": c_base, "encoder": encoder, "hardware": False,
                     "flags": flags, "init_flags": init_flags,

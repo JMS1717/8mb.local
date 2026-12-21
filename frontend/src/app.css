@@ -2,8 +2,185 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { color-scheme: dark; }
-body { @apply bg-gray-950 text-gray-100; }
-.btn { @apply px-3 py-2 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50; }
-.input { @apply bg-gray-900 border border-gray-700 rounded px-3 py-2; }
-.card { @apply bg-gray-900 border border-gray-800 rounded p-4; }
+:root {
+  color-scheme: dark;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: #070b14;
+  background-image:
+    radial-gradient(ellipse 80% 50% at 50% -10%, rgba(79, 70, 229, 0.14), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 85% 0%, rgba(56, 189, 248, 0.05), transparent 65%);
+  background-attachment: fixed;
+  @apply text-gray-100 antialiased min-h-screen;
+}
+
+/* Native controls match indigo accent palette */
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: #6366f1;
+}
+
+/* Clean slim dark scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(75, 85, 99, 0.7) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(75, 85, 99, 0.65);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(107, 114, 128, 0.85);
+}
+
+/* Sleek dark-mode range sliders (Chromium / WebView2 / Firefox) */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(55, 65, 81, 0.9);
+  border: 1px solid rgba(75, 85, 99, 0.35);
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #6366f1;
+  border: 2px solid #e0e7ff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range']:hover::-webkit-slider-thumb {
+  background: #818cf8;
+  transform: scale(1.1);
+}
+
+input[type='range']::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(55, 65, 81, 0.9);
+  border: 1px solid rgba(75, 85, 99, 0.35);
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #6366f1;
+  border: 2px solid #e0e7ff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  transition: transform 0.12s ease, background-color 0.12s ease;
+}
+
+input[type='range']:hover::-moz-range-thumb {
+  background: #818cf8;
+  transform: scale(1.1);
+}
+
+input[type='range']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@layer components {
+  .btn,
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg font-medium text-white bg-indigo-600 border border-indigo-500/40 hover:bg-indigo-500 active:bg-indigo-700 shadow-sm shadow-indigo-950/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950 motion-reduce:transition-none;
+  }
+
+  .btn-success {
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg font-medium text-white bg-emerald-600 border border-emerald-500/40 hover:bg-emerald-500 active:bg-emerald-700 shadow-sm shadow-emerald-950/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950 motion-reduce:transition-none;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg font-medium text-gray-100 bg-gray-800/80 border border-gray-700/80 hover:bg-gray-700/80 hover:border-gray-600/90 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950 motion-reduce:transition-none;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg font-medium text-white bg-red-700/90 border border-red-600/40 hover:bg-red-600 active:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 focus-visible:ring-offset-gray-950 motion-reduce:transition-none;
+  }
+
+  .input,
+  .select {
+    @apply bg-gray-950/60 border border-gray-700/90 rounded-lg px-3 py-2 text-gray-100 placeholder-gray-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:border-indigo-400 disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .card {
+    @apply bg-gray-900/75 border border-gray-800/90 backdrop-blur-sm rounded-2xl p-4 sm:p-5 shadow-xl shadow-black/25 ring-1 ring-white/[0.03] transition-colors;
+  }
+
+  .inner-box {
+    @apply rounded-xl border border-gray-800/80 bg-gray-950/50;
+  }
+
+  .table-shell {
+    @apply overflow-x-auto rounded-2xl border border-gray-800/90 bg-gray-900/75 backdrop-blur-sm shadow-xl shadow-black/25 ring-1 ring-white/[0.03];
+  }
+
+  .table-head {
+    @apply bg-indigo-950/25 border-b border-gray-800/90 text-xs font-semibold uppercase tracking-wider text-gray-300;
+  }
+
+  .page-title {
+    @apply text-2xl sm:text-3xl font-bold tracking-tight text-white;
+  }
+
+  .section-title {
+    @apply text-lg font-semibold tracking-tight text-white;
+  }
+
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full border border-gray-700/80 bg-gray-800/80 px-2.5 py-0.5 text-xs font-medium text-gray-200 whitespace-nowrap;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold tracking-wide whitespace-nowrap;
+  }
+}
+
+/* Global accessible focus ring fallback for links and native controls */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+textarea:focus-visible {
+  @apply outline-none ring-2 ring-indigo-400 ring-offset-2 ring-offset-gray-950;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .animate-pulse,
+  .animate-spin {
+    animation: none !important;
+  }
+}

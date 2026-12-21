@@ -7,12 +7,15 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.AudioEncoderSettings
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
@@ -23,7 +26,9 @@ import com.jms1717.eightmblocal.codec.CodecCandidate
 import com.jms1717.eightmblocal.codec.HardwareCodecSelector
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.max
+import kotlin.math.min
 
 data class CompressionRequest(
     val inputUri: Uri,
@@ -69,20 +74,45 @@ class CompressionEngine(
     private val listener: CompressionListener,
 ) {
     private val handler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private var transformer: Transformer? = null
+    @Volatile
     private var cancelled = false
     private var activeTemp: File? = null
 
     fun start(request: CompressionRequest) {
         check(Looper.myLooper() == Looper.getMainLooper())
         cancelled = false
-        val media = mediaProperties(request.inputUri)
-        if (request.audioOnly) {
-            attemptAudio(request, media.durationMs)
+        val media = try {
+            mediaProperties(request.inputUri)
+        } catch (error: Exception) {
+            listener.onError("Could not read input video metadata: ${error.message ?: "unknown error"}")
             return
         }
-        val candidates = HardwareCodecSelector.candidates(request.videoMime).filter {
-            request.allowSoftwareFallback || it.hardware
+        val durationMs = media.durationMs
+        if (durationMs <= 0L) {
+            listener.onError("The selected video has no readable duration")
+            return
+        }
+        val trimStart = request.trimStartMs
+        val trimEnd = request.trimEndMs ?: durationMs
+        if (trimStart < 0L || trimStart >= trimEnd || trimEnd > durationMs) {
+            listener.onError(
+                "Invalid trim range: start (${trimStart} ms) and end (${trimEnd} ms) must be within 0..${durationMs} ms",
+            )
+            return
+        }
+        if (request.audioOnly) {
+            attemptAudio(request, durationMs)
+            return
+        }
+        val candidates = try {
+            HardwareCodecSelector.candidates(request.videoMime).filter {
+                request.allowSoftwareFallback || it.hardware
+            }
+        } catch (error: Exception) {
+            listener.onError("Could not probe device encoders: ${error.message ?: "unknown error"}")
+            return
         }
         if (candidates.isEmpty()) {
             listener.onError(
@@ -94,10 +124,7 @@ class CompressionEngine(
             )
             return
         }
-        val durationMs = media.durationMs
-        val effectiveDurationMs = (
-            (request.trimEndMs ?: durationMs).coerceAtMost(durationMs) - request.trimStartMs
-        ).coerceAtLeast(1)
+        val effectiveDurationMs = (trimEnd - trimStart).coerceAtLeast(1)
         val effectiveAudioBitrate = if (
             request.keepAudio && request.autoAudioBitrate && request.videoBitrateOverride == null
         ) {
@@ -109,27 +136,93 @@ class CompressionEngine(
             if (request.keepAudio) effectiveAudioBitrate else 0,
         )
         val effectiveHeight = if (request.autoResolution) {
-            AutoResolutionPlanner.chooseHeight(media.width, media.height, bitrate / 1000.0, request.minAutoHeight)
+            AutoResolutionPlanner.chooseHeight(
+                media.displayWidth,
+                media.displayHeight,
+                bitrate / 1000.0,
+                request.minAutoHeight,
+                fps = request.maxFps?.toDouble(),
+                codec = request.videoMime,
+            )
         } else request.maxHeight
         attempt(
             request.copy(audioBitrate = effectiveAudioBitrate, maxHeight = effectiveHeight),
+            media,
             candidates,
             candidateIndex = 0,
             bitrate = bitrate,
-            bitrateRetry = false,
+            retryCount = 0,
+            previousBytes = null,
         )
     }
 
     fun cancel() {
+        release(notifyCancelled = true)
+    }
+
+    fun release(notifyCancelled: Boolean = false) {
+        val wasCancelled = cancelled
         cancelled = true
         transformer?.cancel()
         transformer = null
         handler.removeCallbacksAndMessages(null)
         activeTemp?.delete()
-        listener.onCancelled()
+        activeTemp = null
+        if (notifyCancelled && !wasCancelled) {
+            listener.onCancelled()
+        }
+        if (!notifyCancelled) {
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    private fun copyTempToOutputAsync(
+        temp: File,
+        outputUri: Uri,
+        onSuccess: (Long) -> Unit,
+        onFailure: (Exception) -> Unit,
+    ) {
+        val bytes = temp.length()
+        ioExecutor.execute {
+            try {
+                if (cancelled) {
+                    temp.delete()
+                    return@execute
+                }
+                context.contentResolver.openOutputStream(outputUri, "w")?.use { output ->
+                    temp.inputStream().buffered(COPY_BUFFER_BYTES).use { input ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            if (cancelled) {
+                                error("Export cancelled")
+                            }
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            output.write(buffer, 0, read)
+                        }
+                        output.flush()
+                    }
+                } ?: error("Could not open the selected output document")
+                handler.post {
+                    if (cancelled) return@post
+                    onSuccess(bytes)
+                }
+            } catch (error: Exception) {
+                handler.post {
+                    if (cancelled) return@post
+                    onFailure(error)
+                }
+            } finally {
+                temp.delete()
+                handler.post {
+                    if (activeTemp == temp) activeTemp = null
+                }
+            }
+        }
     }
 
     private fun attemptAudio(request: CompressionRequest, durationMs: Long) {
+        if (cancelled) return
         val effectiveDurationMs = (
             (request.trimEndMs ?: durationMs).coerceAtMost(durationMs) - request.trimStartMs
         ).coerceAtLeast(1)
@@ -149,31 +242,33 @@ class CompressionEngine(
             .build()
         val exportListener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                handler.removeCallbacksAndMessages(null)
-                val actualName = exportResult.audioEncoderName ?: "Android audio encoder"
-                val bytes = temp.length()
-                try {
-                    context.contentResolver.openOutputStream(request.outputUri, "w")?.use { output ->
-                        temp.inputStream().use { input -> input.copyTo(output) }
-                    } ?: error("Could not open the selected output document")
-                    val result = CompressionResult(
-                        request.outputUri,
-                        bytes,
-                        request.audioMime,
-                        actualName,
-                        HardwareCodecSelector.isHardwareName(actualName),
-                        fallbackOccurred = false,
-                        bitrateRetried = false,
-                    )
-                    writeDiagnostic(resolvedRequest, result, listOf(actualName))
-                    listener.onComplete(result)
-                } catch (error: Exception) {
-                    listener.onError("Could not save output: ${error.message}")
-                } finally {
+                if (cancelled) {
                     temp.delete()
-                    activeTemp = null
-                    transformer = null
+                    return
                 }
+                handler.removeCallbacksAndMessages(null)
+                transformer = null
+                val actualName = exportResult.audioEncoderName ?: "Android audio encoder"
+                copyTempToOutputAsync(
+                    temp = temp,
+                    outputUri = request.outputUri,
+                    onSuccess = { bytes ->
+                        val result = CompressionResult(
+                            request.outputUri,
+                            bytes,
+                            request.audioMime,
+                            actualName,
+                            HardwareCodecSelector.isHardwareName(actualName),
+                            fallbackOccurred = false,
+                            bitrateRetried = false,
+                        )
+                        writeDiagnostic(resolvedRequest, result, listOf(actualName))
+                        listener.onComplete(result)
+                    },
+                    onFailure = { error ->
+                        listener.onError("Could not save output: ${error.message}")
+                    },
+                )
             }
 
             override fun onError(
@@ -181,10 +276,18 @@ class CompressionEngine(
                 exportResult: ExportResult,
                 exportException: ExportException,
             ) {
+                if (cancelled) {
+                    temp.delete()
+                    return
+                }
                 handler.removeCallbacksAndMessages(null)
                 temp.delete()
+                activeTemp = null
                 transformer = null
-                listener.onError("Audio export failed: ${exportException.message}")
+                listener.onError(
+                    "Audio export failed (${exportException.errorCodeName}): ${exportException.message}" +
+                        friendlyErrorHint(exportException.message),
+                )
             }
         }
         transformer = Transformer.Builder(context)
@@ -206,10 +309,12 @@ class CompressionEngine(
 
     private fun attempt(
         request: CompressionRequest,
+        media: MediaProperties,
         candidates: List<CodecCandidate>,
         candidateIndex: Int,
         bitrate: Int,
-        bitrateRetry: Boolean,
+        retryCount: Int,
+        previousBytes: Long?,
     ) {
         if (cancelled) return
         if (candidateIndex >= candidates.size) {
@@ -221,10 +326,11 @@ class CompressionEngine(
             it.delete()
             activeTemp = it
         }
+        val effectiveBitrate = max(SizePlanner.MIN_VIDEO_BITRATE_BPS, bitrate)
         val encoderFactoryBuilder = DefaultEncoderFactory.Builder(context)
             .setVideoEncoderSelector(HardwareCodecSelector.encoderSelector(candidate))
             .setRequestedVideoEncoderSettings(
-                VideoEncoderSettings.Builder().setBitrate(max(64_000, bitrate)).build(),
+                VideoEncoderSettings.Builder().setBitrate(effectiveBitrate).build(),
             )
             .setEnableFallback(false)
         if (request.keepAudio) {
@@ -236,42 +342,72 @@ class CompressionEngine(
 
         val exportListener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                if (cancelled) {
+                    temp.delete()
+                    return
+                }
                 handler.removeCallbacksAndMessages(null)
+                transformer = null
                 val actualName = exportResult.videoEncoderName ?: candidate.name
                 val bytes = temp.length()
                 val targetBytes = (request.targetMb * 1024.0 * 1024.0).toLong()
+                val effectiveDurationMs = (
+                    (request.trimEndMs ?: media.durationMs).coerceAtMost(media.durationMs) - request.trimStartMs
+                ).coerceAtLeast(1L)
+                val audioBytes = if (request.keepAudio) {
+                    SizePlanner.estimatedAudioBytes(request.audioBitrate, effectiveDurationMs)
+                } else {
+                    0L
+                }
                 if (request.videoBitrateOverride == null &&
-                    !bitrateRetry && SizePlanner.exceedsTolerance(bytes, targetBytes)
+                    retryCount < SizePlanner.MAX_BITRATE_RETRIES &&
+                    SizePlanner.exceedsTolerance(bytes, targetBytes)
                 ) {
-                    val adjusted = SizePlanner.adjustedBitrate(bitrate, targetBytes, bytes)
-                    temp.delete()
-                    attempt(request, candidates, candidateIndex, adjusted, bitrateRetry = true)
-                    return
-                }
-                try {
-                    context.contentResolver.openOutputStream(request.outputUri, "w")?.use { output ->
-                        temp.inputStream().use { input -> input.copyTo(output) }
-                    } ?: error("Could not open the selected output document")
-                    val hardware = HardwareCodecSelector.isHardwareName(actualName)
-                    val fallback = candidateIndex > 0 || !hardware
-                    val result = CompressionResult(
-                        request.outputUri,
-                        bytes,
-                        request.videoMime,
-                        actualName,
-                        hardware,
-                        fallback,
-                        bitrateRetry,
+                    val adjusted = SizePlanner.nextRetryBitrate(
+                        currentBitrate = effectiveBitrate,
+                        targetBytes = targetBytes,
+                        actualBytes = bytes,
+                        audioBytes = audioBytes,
+                        retryAttempt = retryCount + 1,
+                        previousBytes = previousBytes,
                     )
-                    writeDiagnostic(request, result, candidates.map { it.name })
-                    listener.onComplete(result)
-                } catch (error: Exception) {
-                    listener.onError("Could not save output: ${error.message}")
-                } finally {
-                    temp.delete()
-                    activeTemp = null
-                    transformer = null
+                    if (adjusted != null) {
+                        temp.delete()
+                        activeTemp = null
+                        attempt(
+                            request,
+                            media,
+                            candidates,
+                            candidateIndex,
+                            adjusted,
+                            retryCount = retryCount + 1,
+                            previousBytes = bytes,
+                        )
+                        return
+                    }
                 }
+                copyTempToOutputAsync(
+                    temp = temp,
+                    outputUri = request.outputUri,
+                    onSuccess = { savedBytes ->
+                        val hardware = HardwareCodecSelector.isHardwareName(actualName)
+                        val fallback = candidateIndex > 0 || !hardware
+                        val result = CompressionResult(
+                            request.outputUri,
+                            savedBytes,
+                            request.videoMime,
+                            actualName,
+                            hardware,
+                            fallback,
+                            retryCount > 0,
+                        )
+                        writeDiagnostic(request, result, candidates.map { it.name })
+                        listener.onComplete(result)
+                    },
+                    onFailure = { error ->
+                        listener.onError("Could not save output: ${error.message}")
+                    },
+                )
             }
 
             override fun onError(
@@ -279,16 +415,41 @@ class CompressionEngine(
                 exportResult: ExportResult,
                 exportException: ExportException,
             ) {
+                if (cancelled) {
+                    temp.delete()
+                    return
+                }
                 handler.removeCallbacksAndMessages(null)
                 temp.delete()
+                activeTemp = null
                 transformer = null
-                attempt(
-                    request,
-                    candidates,
-                    candidateIndex + 1,
-                    bitrate,
-                    bitrateRetry,
-                )
+                val isVideoEncoderError =
+                    exportException.errorCode == ExportException.ERROR_CODE_ENCODER_INIT_FAILED ||
+                        exportException.errorCode == ExportException.ERROR_CODE_ENCODING_FAILED
+                if (isVideoEncoderError && candidateIndex + 1 < candidates.size) {
+                    attempt(
+                        request,
+                        media,
+                        candidates,
+                        candidateIndex + 1,
+                        bitrate,
+                        retryCount,
+                        previousBytes,
+                    )
+                } else {
+                    val category = when (exportException.errorCode) {
+                        ExportException.ERROR_CODE_ENCODER_INIT_FAILED,
+                        ExportException.ERROR_CODE_ENCODING_FAILED,
+                        -> "Video encoder failed"
+                        ExportException.ERROR_CODE_MUXING_FAILED -> "Container muxing failed"
+                        ExportException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Input file could not be read"
+                        else -> "Export failed"
+                    }
+                    listener.onError(
+                        "$category (${exportException.errorCodeName}): ${exportException.message}" +
+                            friendlyErrorHint(exportException.message),
+                    )
+                }
             }
         }
 
@@ -308,30 +469,57 @@ class CompressionEngine(
             .setClippingConfiguration(clip)
             .build()
         val videoEffects = mutableListOf<Effect>()
-        request.maxHeight?.takeIf { it > 0 }?.let {
-            videoEffects += Presentation.createForHeight(it)
+        val sourceShortSide = media.shortSide
+        val targetShortSide = request.maxHeight?.takeIf {
+            it > 0 && (sourceShortSide <= 0 || it < sourceShortSide)
         }
-        val editedBuilder = EditedMediaItem.Builder(mediaItem)
+        targetShortSide?.let {
+            videoEffects += Presentation.createForShortSide(it)
+        }
+        request.maxFps?.takeIf { it > 0 }?.let { capFps ->
+            videoEffects += FrameDropEffect.createDefaultFrameDropEffect(capFps.toFloat())
+        }
+        val edited = EditedMediaItem.Builder(mediaItem)
             .setRemoveAudio(!request.keepAudio)
             .setEffects(Effects(emptyList(), videoEffects))
-        request.maxFps?.takeIf { it > 0 }?.let(editedBuilder::setFrameRate)
-        val edited = editedBuilder.build()
+            .build()
+        val sequence = EditedMediaItemSequence.Builder(listOf(edited)).build()
+        val compositionBuilder = Composition.Builder(sequence)
+        if (request.videoMime.equals(MimeTypes.VIDEO_H264, ignoreCase = true)) {
+            compositionBuilder.setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+        }
+        val composition = compositionBuilder.build()
 
         listener.onProgress(0, candidate.name, candidate.hardware)
-        transformer?.start(edited, temp.absolutePath)
+        transformer?.start(composition, temp.absolutePath)
         pollProgress(candidate.name, candidate.hardware)
     }
 
     private fun pollProgress(encoder: String, hardware: Boolean) {
+        if (cancelled) return
         val progress = ProgressHolder()
         val current = transformer ?: return
         if (current.getProgress(progress) == Transformer.PROGRESS_STATE_AVAILABLE) {
             listener.onProgress(progress.progress, encoder, hardware)
         }
-        handler.postDelayed({ pollProgress(encoder, hardware) }, 500)
+        if (!cancelled) {
+            handler.postDelayed({ pollProgress(encoder, hardware) }, 500)
+        }
     }
 
-    private data class MediaProperties(val durationMs: Long, val width: Int, val height: Int)
+    private data class MediaProperties(
+        val durationMs: Long,
+        val width: Int,
+        val height: Int,
+        val rotationDegrees: Int,
+    ) {
+        val displayWidth: Int
+            get() = if (rotationDegrees % 180 != 0) height else width
+        val displayHeight: Int
+            get() = if (rotationDegrees % 180 != 0) width else height
+        val shortSide: Int
+            get() = min(displayWidth, displayHeight)
+    }
 
     private fun mediaProperties(uri: Uri): MediaProperties {
         val retriever = MediaMetadataRetriever()
@@ -342,6 +530,7 @@ class CompressionEngine(
                     ?: error("The selected video has no readable duration"),
                 width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0,
                 height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0,
+                rotationDegrees = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0,
             )
         } finally {
             retriever.release()
@@ -354,7 +543,7 @@ class CompressionEngine(
         attempted: List<String>,
     ) {
         val json = JSONObject()
-            .put("version", "143.0.0")
+            .put("version", "144.0.0")
             .put("requested_mime", request.videoMime)
             .put("actual_encoder", result.actualEncoder)
             .put("hardware_used", result.hardwareUsed)
@@ -375,5 +564,26 @@ class CompressionEngine(
             .put("software_fallback_allowed", request.allowSoftwareFallback)
             .put("attempted_encoders", attempted)
         File(context.filesDir, "last-codec-report.json").writeText(json.toString(2))
+    }
+
+    private fun friendlyErrorHint(message: String?): String {
+        val lower = message.orEmpty().lowercase()
+        return when {
+            "no space left" in lower || "enospc" in lower ->
+                " — Storage is full; free space on the device and retry."
+            "permission" in lower || "eacces" in lower ->
+                " — Permission denied; re-select the video or pick another save folder."
+            "no such file" in lower || "enoent" in lower ->
+                " — File is missing or was removed before export finished."
+            "invalid data" in lower || "malformed" in lower ->
+                " — Input file appears corrupt or contains an unreadable stream."
+            "unsupported" in lower ->
+                " — Try switching codec to H.264 or lowering resolution."
+            else -> ""
+        }
+    }
+
+    companion object {
+        private const val COPY_BUFFER_BYTES = 256 * 1024
     }
 }
