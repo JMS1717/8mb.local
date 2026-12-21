@@ -95,7 +95,7 @@ rm -rf "$repo_root/dist/8mblocal" "$repo_root/dist/8mblocal.app"
   --hidden-import worker.app.worker \
   --hidden-import worker.app.tasks \
   --hidden-import worker.app.startup_tests \
-  "${pyinstaller_signing_args[@]}" \
+  ${pyinstaller_signing_args[@]+"${pyinstaller_signing_args[@]}"} \
   "$repo_root/windows/desktop_app.py"
 
 app_path="$repo_root/dist/8mblocal.app"
