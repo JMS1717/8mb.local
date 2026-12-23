@@ -144,5 +144,5 @@ jobs:
               --notes-file /tmp/release/notes.md \
               "$LATEST_FLAG"
           fi
-          gh release view "${{ inputs.tag }}" --json tagName,name,url,isDraft,isLatest,assets \
-            --jq '{tag: .tagName, name: .name, url: .url, isDraft: .isDraft, isLatest: .isLatest, asset_count: (.assets | length), assets: [.assets[].name]}'
+          gh release view "${{ inputs.tag }}" --json tagName,name,url,isDraft,publishedAt,assets \
+            --jq '{tag: .tagName, name: .name, url: .url, isDraft: .isDraft, publishedAt: .publishedAt, asset_count: (.assets | length), assets: [.assets[].name]}'
