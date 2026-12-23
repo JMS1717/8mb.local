@@ -1,0 +1,148 @@
+name: Publish GitHub Release from verified builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Git tag to release (e.g. v144.0.1)'
+        required: true
+        type: string
+      title:
+        description: 'GitHub Release title'
+        required: true
+        type: string
+      windows_run_id:
+        description: 'Completed windows-exe.yml run ID'
+        required: true
+        type: string
+      macos_run_id:
+        description: 'Completed macos-arm64.yml run ID'
+        required: true
+        type: string
+      android_run_id:
+        description: 'Completed android-release.yml run ID'
+        required: true
+        type: string
+      mark_latest:
+        description: 'Mark as Latest release'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+
+      - name: Download verified platform artifacts
+        run: |
+          mkdir -p /tmp/release/raw /tmp/release/assets
+          gh run download "${{ inputs.windows_run_id }}" --dir /tmp/release/raw/windows
+          gh run download "${{ inputs.macos_run_id }}" --dir /tmp/release/raw/macos
+          gh run download "${{ inputs.android_run_id }}" --dir /tmp/release/raw/android
+
+      - name: Stage assets and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          FULL_VERSION="$(tr -d '\r\n ' < VERSION)"
+          DISPLAY_VERSION="$(printf '%s' "$FULL_VERSION" | cut -d. -f1-3)"
+          VERSION_MAJOR="$(printf '%s' "$FULL_VERSION" | cut -d. -f1)"
+
+          cp /tmp/release/raw/windows/8mblocal-windows-x64/8mblocal.exe \
+            "/tmp/release/assets/8mblocal-v${DISPLAY_VERSION}-windows-x64.exe"
+          cp /tmp/release/raw/windows/8mblocal-windows-x64/8mblocal-Setup.exe \
+            "/tmp/release/assets/8mblocal-Setup-v${DISPLAY_VERSION}-x64.exe"
+          cp /tmp/release/raw/windows/8mblocal-windows-arm64/8mblocal.exe \
+            "/tmp/release/assets/8mblocal-v${DISPLAY_VERSION}-windows-arm64.exe"
+          cp /tmp/release/raw/windows/8mblocal-windows-arm64/8mblocal-Setup-arm64.exe \
+            "/tmp/release/assets/8mblocal-Setup-v${DISPLAY_VERSION}-arm64.exe"
+          cp "/tmp/release/raw/windows/8mblocal-msix-store-submission-x64/8mblocal_${FULL_VERSION}_x64.msix" \
+            /tmp/release/assets/
+          cp "/tmp/release/raw/windows/8mblocal-msix-store-submission-arm64/8mblocal_${FULL_VERSION}_arm64.msix" \
+            /tmp/release/assets/
+          cp "/tmp/release/raw/macos/8mblocal-macos-arm64/8mblocal_${FULL_VERSION}_macos_arm64.dmg" \
+            /tmp/release/assets/
+          cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.apk" \
+            "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.apk"
+          cp "/tmp/release/raw/android/8mblocal-android-signed/8mblocal-${VERSION_MAJOR}-android.aab" \
+            "/tmp/release/assets/8mblocal-${DISPLAY_VERSION}-android.aab"
+
+          zip -j "/tmp/release/assets/8mblocal-v${DISPLAY_VERSION}-docker-compose-configs.zip" \
+            docker-compose.yml \
+            docker-compose.cpu.yml \
+            docker-compose.vaapi.yml \
+            docker-compose.arm64.yml \
+            docker-compose.arm64-vaapi.yml
+
+          (cd /tmp/release/assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh /tmp/release/assets
+          cat /tmp/release/assets/SHA256SUMS.txt
+
+      - name: Build release notes from CHANGELOG.md
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+          full_ver = Path("VERSION").read_text(encoding="utf-8").strip()
+          display_ver = ".".join(full_ver.split(".")[:3])
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+
+          pattern = rf"^## \[{re.escape(tag)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+          section = m.group(1).strip() if m else f"Release {tag} ({full_ver})."
+
+          notes = (
+              f"## {tag}\n\n"
+              f"{section}\n\n"
+              f"### Docker Hub\n"
+              f"Multi-architecture image (`linux/amd64` + `linux/arm64`):\n"
+              f"- `jms1717/8mblocal:{full_ver}`\n"
+              f"- `jms1717/8mblocal:latest`\n\n"
+              f"### Platform Artifacts\n"
+              f"- **Windows x64:** `8mblocal-Setup-v{display_ver}-x64.exe`, `8mblocal-v{display_ver}-windows-x64.exe`, `8mblocal_{full_ver}_x64.msix` (Microsoft Store submission)\n"
+              f"- **Windows ARM64:** `8mblocal-Setup-v{display_ver}-arm64.exe`, `8mblocal-v{display_ver}-windows-arm64.exe`, `8mblocal_{full_ver}_arm64.msix` (Microsoft Store submission)\n"
+              f"- **macOS Apple Silicon (ARM64):** `8mblocal_{full_ver}_macos_arm64.dmg`\n"
+              f"- **Android:** `8mblocal-{display_ver}-android.apk` (signed), `8mblocal-{display_ver}-android.aab` (Google Play bundle)\n"
+              f"- **Docker Compose configs:** `8mblocal-v{display_ver}-docker-compose-configs.zip`\n"
+              f"- **Checksums:** `SHA256SUMS.txt`\n"
+          )
+          Path("/tmp/release/notes.md").write_text(notes, encoding="utf-8")
+          PY
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+
+      - name: Create or update and publish GitHub Release
+        run: |
+          set -euo pipefail
+          LATEST_FLAG="--latest=false"
+          if [[ "${{ inputs.mark_latest }}" == "true" ]]; then
+            LATEST_FLAG="--latest"
+          fi
+          if gh release view "${{ inputs.tag }}" >/dev/null 2>&1; then
+            gh release upload "${{ inputs.tag }}" /tmp/release/assets/* --clobber
+            gh release edit "${{ inputs.tag }}" \
+              --title "${{ inputs.title }}" \
+              --notes-file /tmp/release/notes.md \
+              --draft=false \
+              "$LATEST_FLAG"
+          else
+            gh release create "${{ inputs.tag }}" \
+              /tmp/release/assets/* \
+              --title "${{ inputs.title }}" \
+              --notes-file /tmp/release/notes.md \
+              "$LATEST_FLAG"
+          fi
+          gh release view "${{ inputs.tag }}" --json tagName,name,url,isDraft,isLatest,assets \
+            --jq '{tag: .tagName, name: .name, url: .url, isDraft: .isDraft, isLatest: .isLatest, asset_count: (.assets | length), assets: [.assets[].name]}'
