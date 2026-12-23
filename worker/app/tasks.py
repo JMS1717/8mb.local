@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, Optional
 from redis import Redis
 
-from shared.subprocess_utils import hidden_process_kwargs
+from shared.subprocess_utils import ffmpeg_input_security_args, hidden_process_kwargs
 from shared.concurrency import (
     AdaptiveConcurrencyGate,
     JobCancellationRequested,
@@ -246,6 +246,7 @@ def build_audio_only_command(
     cmd = [
         "ffmpeg", "-hide_banner", "-y",
         *(input_opts or []),
+        *ffmpeg_input_security_args(),
         "-i", input_path,
         *(duration_opts or []),
         "-vn",
@@ -516,6 +517,55 @@ def effective_trim_duration(source_duration: float, start_time: str | None, end_
         raise ValueError('end time must be greater than start time')
     actual_end = min(end, source) if source > 0 else end
     return max(actual_end - start, 0.0)
+
+
+def _format_ffmpeg_seconds(seconds: float) -> str:
+    """Format a validated non-negative float as plain decimal seconds for FFmpeg."""
+    formatted = f"{seconds:.6f}".rstrip("0").rstrip(".")
+    return formatted or "0"
+
+
+def build_trim_options(
+    start_time: str | None,
+    end_time: str | None,
+) -> tuple[list[str], list[str], float | None, float | None]:
+    """Validate and normalize ``start_time``/``end_time`` into FFmpeg trim flags.
+
+    Returns ``(input_opts, duration_opts, start_sec, end_sec)`` using canonical
+    decimal seconds so raw user strings are never forwarded directly to FFmpeg.
+    """
+    input_opts: list[str] = []
+    duration_opts: list[str] = []
+    start_sec: float | None = None
+    end_sec: float | None = None
+
+    if start_time:
+        try:
+            start_sec = parse_time_string(start_time)
+            if not math.isfinite(start_sec) or start_sec < 0:
+                raise ValueError("start time must be non-negative")
+        except Exception as exc:
+            raise RuntimeError(f"Invalid start time: {exc}") from exc
+        input_opts = ["-ss", _format_ffmpeg_seconds(start_sec)]
+
+    if end_time:
+        try:
+            end_sec = parse_time_string(end_time)
+            if not math.isfinite(end_sec) or end_sec <= 0:
+                raise ValueError("end time must be positive")
+        except Exception as exc:
+            raise RuntimeError(f"Invalid end time: {exc}") from exc
+
+        if start_sec is not None:
+            if end_sec <= start_sec:
+                raise RuntimeError(
+                    "Invalid trim range: end time must be greater than start time, and both must be non-negative"
+                )
+            duration_opts = ["-t", _format_ffmpeg_seconds(end_sec - start_sec)]
+        else:
+            duration_opts = ["-to", _format_ffmpeg_seconds(end_sec)]
+
+    return input_opts, duration_opts, start_sec, end_sec
 
 
 def mp4_video_tag_args(output_path: str, encoder: str) -> list[str]:
@@ -1210,35 +1260,16 @@ def compress_video(self, job_id: str, input_path: str, output_path: str, target_
         preset_val = "p6"
 
     # Build input options for trimming and decoder preferences (shared by audio-only and video paths)
-    input_opts: list[str] = []
-    duration_opts: list[str] = []
-
-    trim_start_seconds = parse_time_string(start_time) if start_time else None
-    trim_end_seconds = parse_time_string(end_time) if end_time else None
-    if start_time:
-        try:
-            start_sec = trim_start_seconds
-            if not math.isfinite(start_sec) or start_sec < 0:
-                raise ValueError("start time must be non-negative")
-        except Exception as e:
-            raise RuntimeError(f"Invalid start time: {e}") from e
-        input_opts += ["-ss", str(start_time)]
+    input_opts, duration_opts, trim_start_seconds, trim_end_seconds = build_trim_options(
+        start_time, end_time,
+    )
+    if trim_start_seconds is not None:
         _publish(self.request.id, {"type": "log", "message": f"Trimming: start at {start_time}"})
-
-    if end_time:
-        if start_time:
-            try:
-                start_sec = trim_start_seconds
-                end_sec = trim_end_seconds
-                if not math.isfinite(start_sec) or not math.isfinite(end_sec) or start_sec < 0 or end_sec <= start_sec:
-                    raise ValueError("end time must be greater than start time, and both must be non-negative")
-                duration_sec = end_sec - start_sec
-                duration_opts = ["-t", str(duration_sec)]
-                _publish(self.request.id, {"type": "log", "message": f"Trimming: duration {duration_sec:.2f}s (end at {end_time})"})
-            except Exception as e:
-                raise RuntimeError(f"Invalid trim range: {e}") from e
+    if trim_end_seconds is not None:
+        if trim_start_seconds is not None:
+            duration_sec = trim_end_seconds - trim_start_seconds
+            _publish(self.request.id, {"type": "log", "message": f"Trimming: duration {duration_sec:.2f}s (end at {end_time})"})
         else:
-            duration_opts = ["-to", str(end_time)]
             _publish(self.request.id, {"type": "log", "message": f"Trimming: end at {end_time}"})
 
     # Audio-only path: ignore video entirely and produce .m4a (aac) or .opus/.ogg/.mp3/.mkv
@@ -1623,6 +1654,7 @@ def compress_video(self, job_id: str, input_path: str, output_path: str, target_
                 "-c:v", "av1_cuvid",
                 "-ss", "0",
                 "-t", "0.1",
+                *ffmpeg_input_security_args(),
                 "-i", path,
                 "-f", "null", "-"
             ]
@@ -1893,6 +1925,7 @@ def compress_video(self, job_id: str, input_path: str, output_path: str, target_
         "ffmpeg", "-hide_banner", "-y",
         *init_hw_flags,
         *input_opts,
+        *ffmpeg_input_security_args(),
         "-i", input_path,
         *duration_opts,
         *map_flags,
@@ -2211,6 +2244,7 @@ def compress_video(self, job_id: str, input_path: str, output_path: str, target_
             "ffmpeg", "-hide_banner", "-y",
             *retry_init_flags,
             *sw_input_opts,
+            *ffmpeg_input_security_args(),
             "-i", input_path,
             *duration_opts,
             *map_flags,
@@ -2306,6 +2340,7 @@ def compress_video(self, job_id: str, input_path: str, output_path: str, target_
         cmd2 = [
             "ffmpeg", "-hide_banner", "-y",
             *cpu_input_opts,
+            *ffmpeg_input_security_args(),
             "-i", input_path,
             *duration_opts,
             *map_flags,

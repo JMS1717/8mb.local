@@ -3,9 +3,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import Optional
 
-from ..auth import basic_auth
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.security import HTTPBasicCredentials
+
+from ..auth import basic_auth, is_authenticated, security
 from .. import settings_manager
 from .. import history_manager
 from ..models import (
@@ -28,9 +31,17 @@ router = APIRouter(tags=["settings"])
 
 
 @router.get("/api/settings/auth")
-async def get_auth_settings() -> AuthSettings:
-    """Get current authentication settings (no auth required to check status)"""
+async def get_auth_settings(
+    credentials: Optional[HTTPBasicCredentials] = Depends(security),
+) -> AuthSettings:
+    """Get current authentication settings (no auth required to check status).
+
+    When authentication is enabled, omit ``auth_user`` for unauthenticated
+    callers so the configured username cannot be enumerated.
+    """
     settings_data = settings_manager.get_auth_settings()
+    if settings_data.get("auth_enabled") and not is_authenticated(credentials):
+        settings_data = {**settings_data, "auth_user": None}
     return AuthSettings(**settings_data)
 
 
@@ -47,6 +58,8 @@ async def update_auth_settings(
             auth_pass=settings_update.auth_pass,
         )
         return {"status": "success", "message": "Settings updated. Changes will take effect immediately."}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -66,6 +79,8 @@ async def change_password(
             auth_pass=password_change.new_password,
         )
         return {"status": "success", "message": "Password changed successfully"}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

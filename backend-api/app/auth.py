@@ -11,8 +11,8 @@ from . import settings_manager
 security = HTTPBasic(auto_error=False)
 
 
-def basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(security)) -> None:
-    """Runtime-aware Basic auth that respects Settings UI without restart."""
+def _auth_state() -> tuple[bool, str, str]:
+    """Return ``(enabled, user, password)`` from live env and persisted .env."""
     # Prefer live environment values updated by the Settings UI, then fall
     # back to the persisted .env values. Auth can be enabled at runtime
     # without rewriting AUTH_USER/AUTH_PASS into os.environ.
@@ -22,6 +22,24 @@ def basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(security)) 
     enabled = str(enabled_value).lower() in ('true', '1', 'yes')
     user = os.getenv('AUTH_USER') or env_vars.get('AUTH_USER') or ''
     pwd = os.getenv('AUTH_PASS') or env_vars.get('AUTH_PASS') or ''
+    return enabled, user, pwd
+
+
+def is_authenticated(credentials: Optional[HTTPBasicCredentials]) -> bool:
+    """Return True when auth is disabled or ``credentials`` match configured auth."""
+    enabled, user, pwd = _auth_state()
+    if not enabled:
+        return True
+    if not credentials:
+        return False
+    correct_username = secrets.compare_digest(credentials.username, user)
+    correct_password = secrets.compare_digest(credentials.password, pwd)
+    return bool(correct_username and correct_password)
+
+
+def basic_auth(credentials: Optional[HTTPBasicCredentials] = Depends(security)) -> None:
+    """Runtime-aware Basic auth that respects Settings UI without restart."""
+    enabled, user, pwd = _auth_state()
 
     if not enabled:
         return

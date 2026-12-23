@@ -24,7 +24,7 @@ import psutil
 from fastapi import HTTPException, UploadFile
 from redis.asyncio import Redis
 
-from shared.subprocess_utils import hidden_process_kwargs
+from shared.subprocess_utils import ffmpeg_input_security_args, hidden_process_kwargs
 from shared.concurrency import resolve_worker_concurrency
 
 from .celery_app import celery_app
@@ -505,6 +505,7 @@ def _parse_finite_float(value: object) -> float | None:
 def ffprobe(input_path: Path) -> dict:
     cmd = [
         "ffprobe", "-v", "error",
+        *ffmpeg_input_security_args(),
         "-show_entries",
         "format=duration:stream=index,codec_type,codec_name,bit_rate,width,height,avg_frame_rate,r_frame_rate,field_order,sample_aspect_ratio:stream_disposition=attached_pic,timed_thumbnails",
         "-of", "json",

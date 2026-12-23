@@ -7,6 +7,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
+from shared.subprocess_utils import ffmpeg_input_security_args
+
 from .constants import CPU_PRESET_MAP
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,7 @@ def build_video_encode_command(
     if init_hw_flags:
         cmd += init_hw_flags
 
-    cmd += ["-i", input_path]
+    cmd += [*ffmpeg_input_security_args(), "-i", input_path]
 
     if duration is not None:
         cmd += ["-t", str(duration)]

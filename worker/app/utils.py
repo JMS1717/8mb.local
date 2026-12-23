@@ -6,7 +6,7 @@ import os
 import subprocess
 from typing import Any, Optional
 
-from shared.subprocess_utils import hidden_process_kwargs
+from shared.subprocess_utils import ffmpeg_input_security_args, hidden_process_kwargs
 
 
 def get_gpu_env() -> dict[str, str]:
@@ -239,6 +239,7 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
     # for HEVC/Android MP4; selective entries have been observed to omit rotation while ffmpeg -i shows it.
     cmd = [
         "ffprobe", "-v", "error",
+        *ffmpeg_input_security_args(),
         "-probesize", "100M",
         "-analyzeduration", "20M",
         "-show_format",
@@ -258,6 +259,7 @@ def ffprobe_info(input_path: str, allow_audio_only: bool = False) -> dict:
         # Fallback for older ffprobe without side_data_list
         cmd_fb = [
             "ffprobe", "-v", "error",
+            *ffmpeg_input_security_args(),
             "-show_entries", "format=duration:stream=index,codec_type,codec_name,bit_rate,width,height",
             "-of", "json",
             input_path,

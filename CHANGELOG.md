@@ -1,5 +1,28 @@
 # Changelog
 
+## [v144.0.1] - 2026-12-23
+
+### Security hotfix
+
+- Restricted all user-input `ffprobe` and `ffmpeg` invocations across the
+  backend API, Celery worker (including two-pass, retry, and AV1 CUVID probe
+  paths), and Windows CLI with `-protocol_whitelist file` and an explicit
+  self-contained media `-format_whitelist` allowlist so playlist and
+  indirect-reference demuxers (such as HLS `.m3u8`, `ffconcat`, DASH, IMF, and
+  SDP) cannot read other local files or open remote protocols. Credit: Ugur
+  Celik (`@ucsurf`).
+- Hardened `.env` persistence (`write_env_file` / `update_auth_settings`) to
+  reject newlines and null bytes in environment keys and values, returning
+  HTTP 400 on invalid auth/password updates.
+- Omitted `auth_user` from unauthenticated `GET /api/settings/auth` responses
+  when authentication is enabled while preserving status checks and
+  authenticated Settings UI behavior.
+- Validated `end_time`-only trim requests and normalized `-ss`/`-t`/`-to`
+  values to canonical decimal seconds before invoking FFmpeg.
+- Added `SECURITY.md` with private vulnerability reporting instructions and
+  deployment authentication guidance.
+- Synchronized all platform versions to `144.0.1.0`.
+
 ## [v144] - 2026-12-21
 
 ### Faster, more accurate compression

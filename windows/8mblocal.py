@@ -28,7 +28,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from shared.subprocess_utils import hidden_process_kwargs
+from shared.subprocess_utils import ffmpeg_input_security_args, hidden_process_kwargs
 
 
 VERSION = "native-1"
@@ -91,7 +91,8 @@ def _run(command: list[str], timeout: float = 60) -> subprocess.CompletedProcess
 
 def _ffprobe(input_path: Path) -> dict:
     result = _run([
-        _binary("ffprobe"), "-v", "error", "-show_format", "-show_streams",
+        _binary("ffprobe"), "-v", "error", *ffmpeg_input_security_args(),
+        "-show_format", "-show_streams",
         "-of", "json", str(input_path),
     ], timeout=30)
     if result.returncode != 0:
@@ -194,7 +195,8 @@ def _encode_once(
     has_audio: bool,
 ) -> None:
     command = [
-        _binary("ffmpeg"), "-hide_banner", "-y", *init_flags, "-i", str(input_path),
+        _binary("ffmpeg"), "-hide_banner", "-y", *init_flags,
+        *ffmpeg_input_security_args(), "-i", str(input_path),
         "-c:v", encoder, "-b:v", f"{video_kbps}k",
         "-maxrate", f"{max(video_kbps, 1) * 12 // 10}k",
         "-bufsize", f"{max(video_kbps, 1) * 2}k",

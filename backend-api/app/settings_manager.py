@@ -371,19 +371,32 @@ def read_env_file() -> dict:
     return env_vars
 
 
+def _validate_env_entry(key: object, value: object) -> tuple[str, str]:
+    """Validate a single .env key/value pair so line injection cannot occur."""
+    key_str = str(key)
+    value_str = str(value)
+    if not key_str or any(ch in key_str for ch in ("=", "\r", "\n", "\x00")) or key_str.strip() != key_str:
+        raise ValueError("Invalid environment variable name")
+    if any(ch in value_str for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"Value for {key_str} cannot contain newlines or null bytes")
+    return key_str, value_str
+
+
 def write_env_file(env_vars: dict):
     """Write env vars to .env file and immediately invalidate cache."""
     # Check if it's a directory (common Docker mount issue)
     if ENV_FILE.exists() and ENV_FILE.is_dir():
         raise RuntimeError(f"{ENV_FILE} is a directory. Cannot write settings. Remove the directory or fix your Docker mount.")
 
+    validated_entries = [_validate_env_entry(key, value) for key, value in env_vars.items()]
+
     # Create parent directory if needed
     ENV_FILE.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         with open(ENV_FILE, 'w', encoding='utf-8') as f:
-            for key, value in env_vars.items():
-                f.write(f"{key}={value}\n")
+            for key_str, value_str in validated_entries:
+                f.write(f"{key_str}={value_str}\n")
         os.chmod(ENV_FILE, 0o600)
         invalidate_env_cache()
     except Exception as e:
@@ -412,6 +425,11 @@ def get_auth_settings() -> dict:
 
 def update_auth_settings(auth_enabled: bool, auth_user: Optional[str] = None, auth_pass: Optional[str] = None):
     """Update auth settings in .env file"""
+    if auth_user is not None:
+        _validate_env_entry('AUTH_USER', auth_user)
+    if auth_pass is not None:
+        _validate_env_entry('AUTH_PASS', auth_pass)
+
     env_vars = read_env_file()
     
     # Update auth enabled
