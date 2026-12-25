@@ -1,236 +1,111 @@
-# 8mb.local – Video Compressor for Desktop, Android, and Docker
+<div align="center">
 
-8mb.local is a self-hosted, fire-and-forget video compressor. Drop a file, choose a target size (e.g., 8 MB, 25 MB, 50 MB, 100 MB), and let GPU-accelerated encoding produce compact outputs with AV1/HEVC/H.264. Supports **NVIDIA NVENC**, **Intel Quick Sync**, **Windows AMD AMF/Media Foundation**, **Apple VideoToolbox**, and **Linux VAAPI** (including AMD) with automatic **CPU fallback**. Native Windows x64/ARM64, Apple Silicon macOS, Android, and Linux Docker amd64/arm64 targets are included.
+<img src="fastlane/metadata/android/en-US/images/icon.png" alt="8mb.local icon" width="88" height="88" />
 
-## Android app
+# 8mb.local
 
-**8mb.local also has a standalone Android app—no computer or server required.**
-Pick videos from Android's Photo Picker, choose a target size, and compress
-them on your phone or tablet. The app automatically chooses a working hardware
-encoder, saves finished videos to your camera roll on Android 10+, and lets you preview them
-before sharing. It includes batch compression, trimming, resolution and
-frame-rate controls, audio options, and recent history, with desktop-matched
-defaults and the same 8mb.local icon.
+**Drop a video. Pick a target size. Get a compact, share-ready file — 100% local.**
 
-Android 8.0 or newer is required. Available codecs depend on your device;
-support for playing a codec does not necessarily mean it can encode it.
-Android uses native phone controls rather than desktop-only encoder flags.
-Android 8–9 uses Save As and AAC audio; automatic gallery saving and Opus audio
-require Android 10 or newer.
+GPU-accelerated video compression for **Windows**, **macOS (Apple Silicon)**, **Android**, and **Linux Docker** (`amd64` & `arm64`).<br/>
+Supports **AV1**, **HEVC (H.265)**, and **H.264** across NVIDIA NVENC, Intel QSV, AMD AMF, Windows Media Foundation, Apple VideoToolbox, Linux VAAPI, Android MediaCodec, and automatic CPU fallback.
 
-**[Get the Android APK from GitHub Releases](https://github.com/JMS1717/8mb.local/releases)**
-and follow the [Android installation guide](android/README.md#install-the-android-app).
-F-Droid packaging metadata and store listing assets are included under
-[`fastlane/metadata/android/`](fastlane/metadata/android/en-US/) and
-[`android/fdroid/`](android/fdroid/README.md) (licensed `GPL-3.0-or-later`).
-Only APKs explicitly listed as Android release downloads (or built from source
-by F-Droid) are intended for installation; unsigned APKs and development
-artifacts are not releases.
+[![Latest Release](https://img.shields.io/github/v/release/JMS1717/8mb.local?style=flat-square&color=4f46e5)](https://github.com/JMS1717/8mb.local/releases/latest)
+[![Docker Hub](https://img.shields.io/docker/pulls/jms1717/8mblocal?style=flat-square&logo=docker&logoColor=white&color=0ea5e9)](https://hub.docker.com/r/jms1717/8mblocal)
+[![CI](https://img.shields.io/github/actions/workflow/status/JMS1717/8mb.local/test.yml?branch=main&style=flat-square&label=CI)](https://github.com/JMS1717/8mb.local/actions/workflows/test.yml)
+[![Android License: GPL-3.0-or-later](https://img.shields.io/badge/Android-GPL--3.0--or--later-10b981?style=flat-square)](android/LICENSE)
+[![Core License: CC BY-NC 4.0](https://img.shields.io/badge/Core-CC%20BY--NC%204.0-64748b?style=flat-square)](LICENSE)
 
-[Windows downloads (EXE, Installer, Store MSIX)](https://github.com/JMS1717/8mb.local/releases) ·
-[Apple Silicon macOS](macos/README.md) · [Android & F-Droid](android/README.md) ·
-[Docker Hub](https://hub.docker.com/r/jms1717/8mblocal) · [Docker setup](#installation)
+[Download](#get-8mblocal) · [Docker Quick Start](#docker-quick-start) · [Android & F-Droid](#android-standalone-app) · [Screenshots](#screenshots) · [Configuration](#configuration) · [REST API](docs/API.md) · [Video Demo](https://www.youtube.com/watch?v=1YDjDtZ21lc)
 
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=1YDjDtZ21lc">
-    <img src="https://img.youtube.com/vi/1YDjDtZ21lc/hqdefault.jpg" alt="Video Demo" />
-  </a>
-  <br/>
-  <b>Video Demo</b>
-</p>
+<br/>
 
-## Table of Contents
+<img src="docs/images/main.png" alt="8mb.local v144 dark-indigo main interface with preview, trim bar, and size presets" width="88%" />
 
-- [Android app](#android-app)
-- [Features](#features)
-- [Screenshots](#screenshots)
-- [Projects](#projects)
-- [Architecture](#architecture)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Configuration](#configuration)
-- [Performance & Concurrency](#performance--concurrency)
-- [Reverse Proxy Configuration](#reverse-proxy-configuration)
-- [Troubleshooting](#troubleshooting)
-- [Security](#security)
-- [License](#license)
-- [Privacy](#privacy)
-- [Support](#support)
+</div>
 
-## Features
+---
 
-- **NVENC, Intel QSV, AMD AMF, Windows Media Foundation, Apple VideoToolbox, Linux VAAPI, and Android MediaCodec hardware encoding** with automatic CPU fallback when a GPU or driver is unavailable
-- **Robust encoder validation** at startup — tests actual encoder initialization, not just availability
-- **AV1, HEVC (H.265), and H.264** encoding via NVENC, QSV, AMF, VAAPI, or CPU software encoders
-- Drag-and-drop UI with helpful presets and advanced options (codec, container, tune, audio bitrate)
-- **Configurable codec visibility** — enable/disable specific codecs in the Settings page
-- **Resolution control** — set max width/height while maintaining aspect ratio
-- **Video trimming** — specify start/end times (seconds or HH:MM:SS format)
-- **Real-time progress tracking** using output size, time processed, bitrate, and wall-clock estimates
-- **Real-time FFmpeg logs** streamed during compression
-- **Live queue management** — view all active jobs with real-time progress, cancel individual jobs, or clear entire queue
-- **Automatic file size optimization** — re-encodes with adjusted bitrate if output exceeds target by >2%
-- **Batch processing** — compress multiple files in a single operation
-- **Job history** enabled by default
-- **Auto-download** enabled by default
-- Output container choice: MP4 or MKV, with compatibility safeguards
-- **Version tracking** — UI displays current version, backend provides `/api/version`
+## Get 8mb.local
+
+Every platform shares the same target-size math, defaults (`19.7 MB` Discord-ready target), and hardware-first probing.
+
+| Platform | How to get it | Hardware encoding | Guide |
+| :--- | :--- | :--- | :--- |
+| **Windows (`x64` & `ARM64`)** | Installer (`Setup.exe`), portable `.exe`, or Store `.msix` from [GitHub Releases](https://github.com/JMS1717/8mb.local/releases/latest) — no Docker, Python, or FFmpeg setup required | NVENC, Intel QSV, AMD AMF, Media Foundation + CPU fallback | [`windows/README.md`](windows/README.md) |
+| **macOS (Apple Silicon)** | Native `.dmg` from [GitHub Releases](https://github.com/JMS1717/8mb.local/releases/latest) | Apple VideoToolbox + CPU fallback | [`macos/README.md`](macos/README.md) |
+| **Android (`8.0+`)** | Signed `.apk` from [GitHub Releases](https://github.com/JMS1717/8mb.local/releases/latest) · F-Droid ready (`GPL-3.0-or-later`, zero `INTERNET` permission) | Native MediaCodec (AV1 / HEVC / H.264) + software fallback | [`android/README.md`](android/README.md) |
+| **Linux / Server (Docker)** | Multi-arch `amd64` + `arm64` image on [Docker Hub](https://hub.docker.com/r/jms1717/8mblocal) (`jms1717/8mblocal:latest`, ~574 MB, FFmpeg `n8.1.4`) · [1-click Easypanel](https://easypanel.io/templates/8mblocal) | NVIDIA NVENC (driver `535+`), Intel QSV, Intel/AMD VAAPI + CPU fallback | [Docker Quick Start](#docker-quick-start) |
+
+---
+
+## Highlights
+
+- **Exact size targeting on the first pass** — One-click presets (`4 MB`, `5 MB`, `8 MB`, `9.7 MB`, `19.7 MB`, `50 MB`, `100 MB`), custom MB targets, or fixed video bitrate mode. Tight VBV budgets, automatic 25% audio-budget capping, progressive retries when an output lands over target, bitrate-floor detection, and one-click low-bitrate suggestions (auto-resolution + 30 fps cap).
+- **Validated hardware acceleration** — Startup probes run real test encodes rather than trusting `ffmpeg -encoders` listings, automatically selecting the best working hardware encoder and falling back cleanly to **SVT-AV1 (`v4.1.0`)**, **x265**, or **x264** when hardware is unavailable.
+- **Fast everyday workflow** — Drag-and-drop or `Ctrl+V` paste, built-in **Preview & Trim** (`Space`, `I`, `O`, arrow shortcuts), parallel **Batch** uploads with cached ZIP downloads, **Audio-only (`.m4a`)** extraction, live SSE progress/logs, job cancellation, **Folder Watch**, and persistent history.
+- **Share-ready playback everywhere** — MP4 `+faststart` and Apple-compatible `hvc1` HEVC tagging by default for reliable Discord, iOS, Safari, and web playback; optional MKV + Opus output.
+- **Private & hardened** — 100% local processing with no cloud uploads or telemetry. All user-input `ffprobe`/`ffmpeg` calls enforce `-protocol_whitelist file` and a strict media-only `-format_whitelist`. The standalone Android app requests **no `INTERNET` permission** and uses Android's Photo Picker.
+
+---
 
 ## Screenshots
 
 <table>
   <tr>
-    <td align="center">
-      <b>Main Interface</b><br/>
-      <img src="docs/images/main.png" alt="Main Interface" width="100%">
+    <td align="center" width="50%">
+      <b>Live Compression & Pipeline Telemetry</b><br/>
+      <img src="docs/images/compressing.png" alt="Live compression with progress and encoder pipeline" width="100%" />
     </td>
-    <td align="center">
-      <b>GPU Support List</b><br/>
-      <img src="docs/images/gpulist.png" alt="GPU Support List" width="100%">
-    </td>
-    <td align="center">
-      <b>Settings Panel</b><br/>
-      <img src="docs/images/settings.png" alt="Settings Panel" width="100%">
-    </td>
-  </tr>
-  <tr valign="top">
-    <td align="center">
+    <td align="center" width="50%">
       <b>Live Queue</b><br/>
-      <img src="docs/images/queue.png" alt="Live Queue" width="100%">
-    </td>
-    <td align="center">
-      <b>Compressing (Real-time Logs)</b><br/>
-      <img src="docs/images/compressing.png" alt="Compressing with real-time logs" width="100%">
-    </td>
-    <td align="center">
-      <b>Encoder Validation Tests</b><br/>
-      <img src="docs/images/encodertests.png" alt="Encoder Validation Tests" width="100%">
+      <img src="docs/images/queue.png" alt="Live job queue" width="100%" />
     </td>
   </tr>
-  <tr valign="top">
-    <td align="center">
+  <tr>
+    <td align="center" width="50%">
+      <b>Settings & Codec Visibility</b><br/>
+      <img src="docs/images/settings.png" alt="Settings panel" width="100%" />
+    </td>
+    <td align="center" width="50%">
+      <b>GPU Support & Encoder Validation</b><br/>
+      <img src="docs/images/encodertests.png" alt="Encoder validation tests" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <b>Job History</b><br/>
-      <img src="docs/images/history.png" alt="Job History" width="100%">
+      <img src="docs/images/history.png" alt="Compression history" width="100%" />
     </td>
-    <td align="center">
+    <td align="center" width="50%">
       <b>Advanced Options</b><br/>
-      <img src="docs/images/advanced.png" alt="Advanced Options" width="100%">
+      <img src="docs/images/advanced.png" alt="Advanced encoding options" width="100%" />
     </td>
-    <td></td>
   </tr>
 </table>
 
-## Projects
+<details>
+<summary><b>Android app screenshots &amp; GPU Support view</b></summary>
+<br/>
+<table>
+  <tr>
+    <td align="center" width="25%"><img src="android/play/listing/en-US/graphics/phone-screenshots/01-main.png" alt="Android main screen" width="100%" /></td>
+    <td align="center" width="25%"><img src="android/play/listing/en-US/graphics/phone-screenshots/02-codecs.png" alt="Android codecs" width="100%" /></td>
+    <td align="center" width="25%"><img src="android/play/listing/en-US/graphics/phone-screenshots/03-advanced.png" alt="Android resolution and FPS" width="100%" /></td>
+    <td align="center" width="25%"><img src="android/play/listing/en-US/graphics/phone-screenshots/04-preview.png" alt="Android preview and share" width="100%" /></td>
+  </tr>
+</table>
+<p align="center">
+  <img src="docs/images/gpulist.png" alt="GPU Support Reference" width="75%" />
+</p>
+</details>
 
-Public instances run by people who offer their **8mb.local** install for anyone to use (community compressors, demos, mirrors). If you run a public deployment and want it listed here, open a pull request that adds a row to this section.
+---
 
-| Site | Notes |
-|------|--------|
-| [fits.video](https://fits.video/) | Online compressor (free and open source) |
+## Docker Quick Start
 
-## Local Release Workflow
+Open **http://localhost:8001** after starting the container.
 
-This repository is one shared source codebase for the frontend, backend, worker, Windows packages, and Docker image. The root `VERSION` file is the single active application-version source. Generated UI/backend version modules and packaging metadata are synchronized by `scripts\set-version.ps1` and verified by `scripts\check-version.ps1`.
-
-One command runs the automated checks and builds the portable EXE, installer EXE, Store MSIX, and local Docker image:
-
-```powershell
-.\release-local.ps1 -Version 143.0.0.0
-```
-
-GitHub is not required to generate these files. GitHub Actions may still provide an independent compatibility check later. The local workflow never pushes its Docker image, publishes a release, deploys the application, or submits the MSIX; Microsoft Partner Center remains a separate manual submission step.
-
-The UI, backend API, EXE metadata, installer metadata, MSIX manifest, Docker metadata/tag, artifact names, and release directory all derive from the requested four-part version. By default, outputs and stage logs are written to `dist\release\<version>\`:
-
-- `8mblocal.exe`
-- `8mblocal-Setup.exe`
-- `8mblocal_<version>_x64.msix`
-- `8mblocal-docker.tar`
-- `SHA256SUMS.txt`
-- `BUILD-MANIFEST.json`
-- `TEST-RESULTS.md`
-
-Required tools depend on the selected stages: Python 3.11-3.13, Node.js, npm, Docker with Compose, Inno Setup, Windows SDK MakeAppx, and 7-Zip when the Windows build must download its tested FFmpeg bundle. The script checks tools before building and fails with a clear missing-tool message; it does not install unrelated software or perform system upgrades.
-
-Prepare the Python test environment once after cloning:
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt httpx==0.27.2
-```
-
-Useful commands:
-
-```powershell
-# Validate tools and show the plan without changing versions or building
-.\release-local.ps1 -Version 143.0.0.0 -DryRun
-
-# Full local release
-.\release-local.ps1 -Version 143.0.0.0
-
-# Windows artifacts only
-.\release-local.ps1 -Version 143.0.0.0 -SkipDocker
-
-# Docker artifact only
-.\release-local.ps1 -Version 143.0.0.0 -SkipWindows
-
-# Windows EXE and installer without MSIX
-.\release-local.ps1 -Version 143.0.0.0 -SkipMsix
-```
-
-`-SkipTests` is troubleshooting-only and marks the result incomplete. `-OutputDir` selects another output folder, `-KeepTemp` preserves temporary files, and `-Overwrite` may reuse only a release directory previously created and marked by this script. Arbitrary existing directories, source directories, and ancestor paths are protected from overwrite.
-
-Verify generated checksums from the release directory:
-
-```powershell
-Get-Content .\dist\release\143.0.0.0\SHA256SUMS.txt
-Get-FileHash .\dist\release\143.0.0.0\8mblocal.exe -Algorithm SHA256
-```
-
-When a build fails, inspect `TEST-RESULTS.md`, `BUILD-MANIFEST.json`, and the named stage log, correct the source or environment issue, and rerun into a new output directory. A run that skips required stages is never reported as release-ready.
-
-## Architecture
-
-```mermaid
-flowchart LR
-  A[Browser / SvelteKit UI] -- Upload / SSE --> B(FastAPI Backend)
-  B -- Enqueue --> C[Redis]
-  D[Celery Worker + FFmpeg GPU/CPU] -- Progress / Logs --> C
-  B -- Pub/Sub relay --> A
-  D -- Files --> E[outputs/]
-  A -- Download --> B
-```
-
-**Components**
-
-| Layer | Technology | Role |
-|-------|-----------|------|
-| Frontend | SvelteKit + Vite | Drag-and-drop UI, size estimates, SSE progress/logs, download |
-| Backend API | FastAPI | Accepts uploads, runs ffprobe, relays SSE, serves downloads |
-| Worker | Celery + FFmpeg 8.1.4 | Compression with NVENC/QSV/VAAPI or CPU; parses `ffmpeg -progress` |
-| Broker | Redis | Celery broker and pub/sub transport for progress events |
-
-**Data & files**
-- `uploads/` — incoming files (cleaned up after `FILE_RETENTION_HOURS`)
-- `outputs/` — compressed results (cleaned up on the same schedule)
-
-All components run in a single container via supervisord.
-
-### Native Windows mode
-
-The Windows installer packages the same frontend, backend, worker, and FFmpeg
-path in one executable. It replaces only Redis/Celery transport with an
-in-process bounded queue, stores data under the user's local application data
-directory, binds to localhost, and opens a native WebView2 window without
-visible terminal windows. The standalone `8mblocal.exe` does not require
-Docker, Redis, Python, Node.js, or a separate FFmpeg installation. See
-[`windows/README.md`](windows/README.md).
-
-## Installation
-
-### Quick Start (Docker Hub)
-
-#### NVIDIA GPU
+### NVIDIA GPU (`amd64`, driver 535+)
 
 ```bash
 docker run -d \
@@ -243,9 +118,9 @@ docker run -d \
   jms1717/8mblocal:latest
 ```
 
-> The `-e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` flag is **required** — it tells the NVIDIA Container Toolkit to mount NVENC libraries into the container.
+> `-e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` is required so the NVIDIA Container Toolkit mounts NVENC libraries inside the container.
 
-#### CPU Only (No GPU)
+### CPU Only (`amd64` or `arm64`)
 
 ```bash
 docker run -d \
@@ -256,35 +131,26 @@ docker run -d \
   jms1717/8mblocal:latest
 ```
 
-Access the web UI at **http://localhost:8001**.
-
-#### Intel / AMD VAAPI
-
-For Linux hosts with Intel or AMD graphics, use the DRI-enabled compose
-profile. It discovers `/dev/dri/renderD*`, validates QSV/VAAPI at startup, and
-falls back to CPU when the device cannot encode:
-
-```bash
-docker compose -f docker-compose.vaapi.yml up -d --build
-```
-
-### Easypanel
-
-[Easypanel](https://easypanel.io/) can deploy 8mb.local with one click using its official template, without needing to manually run Docker commands. Note that the Easypanel template runs in **CPU-only mode** (no GPU passthrough).
-
-1. Open your Easypanel dashboard and create (or open) a project
-2. Click **+ Add Service** and choose **Templates**
-3. Search for **8MB Local** and select it
-4. Click **Create** to deploy the service
-
-<img src="docs/images/easypanel_deployed.png" alt="8mb.local deployed on Easypanel" width="70%">
-
-See the [official 8mb.local template on Easypanel](https://easypanel.io/templates/8mblocal) for more details.
-
 ### Docker Compose
 
-#### NVIDIA GPU
+| Profile | Command |
+| :--- | :--- |
+| **NVIDIA GPU (default)** | `docker compose up -d` |
+| **CPU only** | `docker compose -f docker-compose.cpu.yml up -d` |
+| **Intel QSV / AMD VAAPI (Linux `/dev/dri`)** | `docker compose -f docker-compose.vaapi.yml up -d` |
+| **Linux ARM64 (CPU)** | `docker compose -f docker-compose.arm64.yml up -d` |
+| **Linux ARM64 + VAAPI (`/dev/dri`)** | `docker compose -f docker-compose.arm64.yml -f docker-compose.arm64-vaapi.yml up -d` |
 
+Update to the latest release anytime:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+<details>
+<summary><b>Minimal <code>docker-compose.yml</code> snippet, Easypanel 1-click deploy, &amp; building from source</b></summary>
+
+#### Minimal Compose (NVIDIA GPU)
 ```yaml
 services:
   8mblocal:
@@ -301,361 +167,89 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
     restart: unless-stopped
 ```
+*(Remove `gpus: all` and `NVIDIA_DRIVER_CAPABILITIES` for CPU-only hosts.)*
 
-#### CPU Only
+#### Easypanel (1-Click CPU Deploy)
+In your Easypanel project: **+ Add Service → Templates → search "8MB Local" → Create** ([official template](https://easypanel.io/templates/8mblocal)).
 
-```yaml
-services:
-  8mblocal:
-    image: jms1717/8mblocal:latest
-    container_name: 8mblocal
-    ports:
-      - "8001:8001"
-    volumes:
-      - ./uploads:/app/uploads
-      - ./outputs:/app/outputs
-      - ./.env:/app/.env  # optional
-    restart: unless-stopped
-```
+<p align="center"><img src="docs/images/easypanel_deployed.png" alt="8mb.local on Easypanel" width="68%" /></p>
 
-Then run:
-
-```bash
-docker compose up -d
-```
-
-#### Configure memory-backed temporary uploads
-
-The maximum application memory budget is user-configurable in the host `.env`
-file. `MEDIA_MEMORY_LIMIT_GB` is the application admission ceiling, while
-`MEDIA_SHM_SIZE` is the Docker `/dev/shm` capacity ceiling. Neither value
-reserves that amount of host RAM up front.
-
-Recommended adaptive mode: use memory when the live budget fits, and fall back
-to disk automatically when it does not:
-
-```bash
-cp .env.example .env
-# Edit .env:
-MEDIA_STORAGE=auto
-MEDIA_MEMORY_LIMIT_GB=10
-MEDIA_SHM_SIZE=10g
-
-docker compose up -d --build
-docker compose exec 8mblocal df -h /dev/shm
-```
-
-To require memory-backed uploads on Linux/Docker, choose a budget that fits
-the host and set the shared-memory ceiling at least as high. Jobs that cannot
-safely fit are rejected instead of silently writing to disk:
-
-```bash
-# Edit .env:
-MEDIA_STORAGE=memory
-MEDIA_MEMORY_LIMIT_GB=4
-MEDIA_SHM_SIZE=4g
-
-docker compose up -d --build
-```
-
-To force disk-backed temporary uploads, use `MEDIA_STORAGE=disk`. You can
-change `MEDIA_MEMORY_LIMIT_GB` and `MEDIA_SHM_SIZE` to another host-appropriate
-value, then recreate the container with `docker compose up -d`. In `auto`
-mode, `MEDIA_MEMORY_LIMIT_GB` is still enforced as the maximum application
-budget; available shared memory and host headroom can reduce the amount used.
-
-### Building from Source
-
-**Default (NVIDIA GPU):** requires [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) and a working `docker run --rm --gpus all nvidia/cuda:12.2.0-base-ubuntu22.04 nvidia-smi` on the host.
-
+#### Build from Source
 ```bash
 git clone https://github.com/JMS1717/8mb.local.git
 cd 8mb.local
-docker compose up -d --build
+docker compose up -d --build          # NVIDIA GPU (default)
+# or: docker compose -f docker-compose.cpu.yml up -d --build
 ```
 
-**CPU only** (no GPU passthrough — e.g. macOS or machine without GPU access):
+</details>
 
-```bash
-docker compose -f docker-compose.cpu.yml up -d --build
-```
+---
 
-### Platform Notes
+## Android Standalone App
 
-| Platform | GPU Support | Notes |
-|----------|------------|-------|
-| **Windows x64 / ARM64** | Native Media Foundation; NVENC/QSV/AMF where supported | Native installers are built for each architecture; Docker Desktop remains available separately |
-| **Linux amd64 / arm64** | NVIDIA or CPU | Native OCI images are built on matching GitHub runners; NVIDIA requires the [Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html) |
-| **Linux** | Intel / AMD VAAPI | Use `docker-compose.vaapi.yml` and pass `/dev/dri`; the worker identifies the vendor |
-| **macOS Apple Silicon** | Native VideoToolbox | Use the native arm64 app/DMG; Docker itself still runs in a Linux VM without macOS GPU passthrough |
-| **Android 8+** | Native MediaCodec | Standalone Kotlin/Compose app; probes, pins, and reports the actual encoder used |
+**No computer or server required.** The Android app is a native Kotlin + Jetpack Compose app built on AndroidX Media3 Transformer and MediaCodec:
 
-### Native Windows executable
+- **100% offline & private** — no `INTERNET` permission, no ads, no analytics, no accounts, and no broad storage permission (uses Android's Photo Picker).
+- **Desktop feature parity** — exact size targets (`19.7 MB` default), direct bitrate mode, real hardware codec probing (AV1 / HEVC / H.264), batch & Share-sheet compression, trimming, resolution/FPS caps, audio-only `.m4a` extraction, in-app preview before sharing, and automatic camera-roll saving (`DCIM/8mb.local` on Android 10+; Save As on Android 8–9).
+- **FOSS & F-Droid ready** — licensed under [`GPL-3.0-or-later`](android/LICENSE) with full Fastlane store metadata in [`fastlane/metadata/android/en-US/`](fastlane/metadata/android/en-US/) and an F-Droid submission recipe in [`android/fdroid/`](android/fdroid/README.md).
 
-For a Docker-free Windows install, run the manual **Build native Windows
-executable** GitHub Actions workflow and download `8mblocal-Setup.exe` from its
-`8mblocal-windows` artifact. The per-user installer creates a Start Menu
-shortcut and optionally a Desktop shortcut. The release also includes a
-standalone `8mblocal.exe` that can run without installation. Both open the same
-native WebView2 interface on localhost and probe Media Foundation, NVENC, Quick Sync, and AMD AMF
-before falling back to CPU encoding. See [`windows/README.md`](windows/README.md)
-for the installer, Windows security warning, hardware probes, and build details.
+See [`android/README.md`](android/README.md) for installation, hardware behavior, and physical-device test instructions.
 
-### Apple Silicon, Android, and ARM64 Docker
-
-Build the native Apple Silicon app with `bash macos/build.sh`; it refuses to
-package unless both the process and output executable are arm64 and a real
-VideoToolbox encode succeeds with software fallback disabled. See
-[`macos/README.md`](macos/README.md).
-
-The standalone Android app lives in [`android/`](android/README.md). It uses
-Media3/MediaCodec, probes codecs by configuring and starting them, tries working
-hardware encoders before software encoders, and records the encoder Media3
-actually selected.
-
-For generic Linux ARM64, build `Dockerfile.arm64` or use
-`docker-compose.arm64.yml`. The base profile works without a GPU. On a Linux
-ARM64 host with `/dev/dri`, add the optional hardware override:
-
-```bash
-docker compose -f docker-compose.arm64.yml \
-  -f docker-compose.arm64-vaapi.yml up -d
-```
-
-The worker probes VAAPI encoders with real frames before using them and falls
-back to CPU if the driver rejects the encode. Release CI builds amd64 and arm64
-on native runners and creates a combined manifest only in the explicitly
-approved publish job.
-
-### Repeatable end-to-end validation
-
-The repository includes a disposable scenario harness. It generates a small
-media corpus, starts the local runtime, uploads real files, runs selected
-codecs, verifies downloaded outputs with FFprobe, and exercises parallel batch
-upload plus ZIP download. Explicit hardware requests are useful on CPU-only
-machines too: a healthy runtime should complete them through its documented
-CPU fallback path.
-
-```bash
-# Source/local runtime (no Docker or GPU required)
-python scripts/e2e_test.py --mode local
-
-# A representative quicker run
-python scripts/e2e_test.py --mode local --profile quick \
-  --codecs libx264,h264_qsv,h264_vaapi,h264_nvenc
-
-# A disposable Docker run; build the image first if it is not already present
-docker build -t 8mb.local:e2e .
-python scripts/e2e_test.py --mode docker --docker-image 8mb.local:e2e
-
-# Hardware-specific Docker runs on the matching host
-python scripts/e2e_test.py --mode docker --docker-image 8mb.local:e2e --docker-gpu nvidia
-python scripts/e2e_test.py --mode docker --docker-image 8mb.local:e2e --docker-gpu vaapi
-```
-
-The Docker harness uses a unique container name and temporary bind-mounted
-directories, then stops and removes only the container it created. Use
-`--keep` when retaining logs and outputs for diagnosis. The full codec list is
-the default; narrow it with `--codecs` when iterating on one hardware path.
-The manual **Docker end-to-end smoke** workflow builds a CPU container and runs
-the same representative scenarios in GitHub Actions.
-
-On Windows, the release script performs the same health, frontend, upload,
-transcode, status, download, and FFprobe checks. Add `-Install` to silently
-install and uninstall the Inno Setup package in an isolated temporary folder:
-
-```powershell
-.\windows\test-release.ps1 -Build -Install
-```
-
-### Verify Installation
-
-```bash
-# Check container status
-docker ps | grep 8mblocal
-
-# Check NVIDIA GPU access
-docker exec 8mblocal nvidia-smi
-
-# List available encoders
-docker exec 8mblocal bash -c "ffmpeg -hide_banner -encoders | grep -E 'nvenc|264|265|av1'"
-
-# View startup logs
-docker logs 8mblocal
-```
-
-### Update to Latest Version
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-Or with `docker run`:
-
-```bash
-docker pull jms1717/8mblocal:latest
-docker stop 8mblocal && docker rm 8mblocal
-# Re-run your docker run command
-```
-
-## Usage
-
-1. **Drop a video** — drag and drop or click Choose File. Analysis runs automatically.
-2. **Pick a target size** — click a preset button or enter a custom MB value.
-3. **Optional: open Advanced Options**
-   - **Video Codec**: AV1 (best quality, RTX 40/50), HEVC (H.265), or H.264 (widest compatibility)
-   - **Audio Codec**: Opus (default) or AAC — MP4 containers auto-switch to AAC
-   - **Speed/Quality**: NVENC presets P1 (fastest) through P7 (best quality), default P3 Fast
-   - **Container**: MP4 (most compatible) or MKV (best with Opus audio)
-   - **Tune**: HQ (default), Low Latency, Ultra-Low Latency, or Lossless
-   - **Resolution**: Set max width/height to downscale while preserving aspect ratio
-   - **Trimming**: Set start/end times to compress only a portion
-4. **Click Compress** and watch progress/logs in real time. Cancel anytime. Download starts automatically.
-
-**Tips**
-- For very small targets, prefer AV1 or HEVC and keep audio around 96–128 kbps.
-- For speed, try Low Latency tune with a faster preset (P1–P4).
-- MP4 + Opus is not supported; the worker auto-switches to AAC for MP4 containers.
-- MP4 outputs include `+faststart` for better web/streaming playback.
-- HEVC MP4 outputs use the Apple-compatible `hvc1` sample-entry tag so iPhone,
-  iPad, Safari, and other strict players can recognize the video stream.
+---
 
 ## Configuration
 
-### Environment Variables
+Most settings (authentication, default presets, custom preset profiles, codec visibility, size buttons, retention hours, worker concurrency, and Folder Watch) can be managed live from **`/settings`** without restarting.
 
-Create a `.env` file and mount it at `/app/.env`:
+For Docker, mount a `.env` file at `/app/.env` or pass environment variables directly:
 
-```env
-# Authentication (also configurable via Settings UI)
-AUTH_ENABLED=false
-AUTH_USER=admin
-AUTH_PASS=changeme
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `AUTH_ENABLED` | `false` | Enable HTTP Basic Auth (recommended whenever exposed beyond localhost/LAN) |
+| `AUTH_USER` / `AUTH_PASS` | `admin` / *(empty)* | Credentials when `AUTH_ENABLED=true` |
+| `FILE_RETENTION_HOURS` | `1` | Automatic cleanup window for outputs and history |
+| `WORKER_CONCURRENCY` | `auto` | Parallel encode admission (`auto` adapts to live RAM/CPU/VRAM, or set `1..20`) |
+| `MEDIA_STORAGE` | `auto` | Temporary upload staging: `auto` (RAM when budget fits, else disk), `memory`, or `disk` |
+| `MEDIA_MEMORY_LIMIT_GB` | `10` | Per-app temporary upload RAM ceiling (not preallocated) |
+| `MEDIA_SHM_SIZE` | `10g` | Docker `/dev/shm` ceiling used by Compose profiles |
+| `SVTAV1_LP` | `auto` | SVT-AV1 thread-level parallelism (`auto` or `0..6`) |
+| `CORS_ALLOW_ORIGINS` | *(empty)* | Optional comma-separated origins for cross-origin API callers |
 
-# File retention
-FILE_RETENTION_HOURS=1
+The direct REST API (single/batch upload, status, SSE stream, cancel, download) is documented in [`docs/API.md`](docs/API.md). See [`docs/GPU_SUPPORT.md`](docs/GPU_SUPPORT.md) for detailed GPU compatibility.
 
-# Worker concurrency: automatic is the recommended default. It uses live
-# CPU/RAM/GPU capacity and does not reserve memory. Set 1..20 for a manual cap.
-WORKER_CONCURRENCY=auto
+<details>
+<summary><b>Temporary memory storage (<code>/dev/shm</code> &amp; Windows RAM hint)</b></summary>
 
-# SVT-AV1 thread-level parallelism. "auto" is safest across mixed hardware;
-# optionally set 0..6 after benchmarking a stable host.
-SVTAV1_LP=auto
+- **Linux / Docker:** `MEDIA_STORAGE=auto` writes transient uploads to `/dev/shm/8mb.local/uploads` when at least 512 MB and the configured `MEDIA_MEMORY_LIMIT_GB` budget are available, falling back to disk automatically. `MEDIA_SHM_SIZE` sets the tmpfs ceiling without preallocating RAM. Use `MEDIA_STORAGE=memory` to fail instead of spilling to disk, or `disk` to always stage on disk. Check active space with `docker compose exec 8mblocal df -h /dev/shm`.
+- **Native Windows:** `auto` and `memory` modes apply `FILE_ATTRIBUTE_TEMPORARY` as a RAM-preferred OS cache hint (Windows may still flush under memory pressure).
+- Transient API inputs are deleted automatically after encode/retries/fallback complete; settings (`state/`), history, Redis AOF (`redis-data/`), and finished outputs (`outputs/`) stay on persistent storage.
 
-# Codec visibility is persisted in settings.json and managed from Settings.
-# Hardware entries are still hidden unless their runtime probe passes.
+</details>
 
-# Redis / backend (usually no need to change)
-REDIS_URL=redis://127.0.0.1:6379/0
-BACKEND_HOST=0.0.0.0
-BACKEND_PORT=8001
-```
+<details>
+<summary><b>Folder Watch (automated directory compression)</b></summary>
 
-The Compose profiles bind `./uploads` and `./outputs` for media, `./state` for
-settings/history, and `./redis-data` for the local Redis AOF. Multipart upload
-and FFmpeg temporary files use `./uploads/.tmp`, so large batch uploads do not
-consume the container's writable layer. Put the media directories on the disk
-with the most free space and back up `state/` if you want to preserve the UI
-configuration.
+Open **Folder Watch (Advanced)** at the bottom of `/settings` to poll a local, UNC, or mounted Linux folder:
+- Waits until a file's size and `mtime` stay unchanged for **Stable seconds** (default `5s`; increase for slow network transfers) before queueing it through the normal compression worker.
+- Supports recursive scanning, new-only vs. existing files, explicit preset profile, same-folder or specific-folder output, and `keep` / `move` / `delete` original behavior.
+- Originals are only moved or deleted after the compressed output is non-empty and passes `ffprobe` validation.
 
-### Temporary media storage
+</details>
 
-Uploads use `MEDIA_STORAGE=auto` by default. The Docker Compose profiles set a
-10 GiB `/dev/shm` ceiling by default through `MEDIA_SHM_SIZE=10g`; this is a
-capacity limit, not a preallocation. Tmpfs consumes host memory only as files
-are written and releases it when they are deleted. On Linux/Docker, auto mode uses
-`/dev/shm/8mb.local/uploads` only when there is at least 512 MB free; use
-`MEDIA_STORAGE=memory` to require the memory-backed path, or `disk` to force
-normal disk-backed uploads. On native Windows, auto and memory modes keep a
-normal per-user filesystem pathname and apply `FILE_ATTRIBUTE_TEMPORARY`, a
-RAM-preferred Windows cache hint. Windows may still spill temporary data to
-disk under memory pressure, so this is not a guaranteed RAM disk. Explicit
-`memory` mode also applies a conservative per-upload admission budget based
-on `MEDIA_MEMORY_LIMIT_GB`, available memory, worker concurrency, FFmpeg
-working space, and OS headroom. Temporary API upload inputs are removed after
-the encode, retries, fallback, and final validation finish on every platform;
-failed partial uploads are removed immediately. Folder Watch source files remain
-owned by Folder Watch and follow its keep/delete/move policy. Settings,
-history, Redis data, and final outputs remain on their persistent disk
-locations.
+<details>
+<summary><b>Adaptive concurrency &amp; VRAM admission</b></summary>
 
-For Docker, increase or reduce the shared-memory ceiling in `.env` with
-`MEDIA_SHM_SIZE` before recreating the container. Check the active limit with
-`docker compose exec 8mblocal df -h /dev/shm`. `auto` can still fall back to
-the persistent uploads disk when the available shared memory or the configured
-`MEDIA_MEMORY_LIMIT_GB` budget is not sufficient. This keeps RAM use bounded
-instead of treating the entire host memory pool as a temporary filesystem.
+`WORKER_CONCURRENCY=auto` derives a bounded ceiling from live RAM, physical CPU cores, and NVIDIA VRAM—without pre-reserving memory. Before each NVIDIA encode, the worker checks live free VRAM so queued jobs wait politely if another app is using the GPU, then resume as VRAM frees up. Manual numeric limits (`1..20`) can be set in `/settings` (manual cap changes require a container or desktop-app restart).
 
-### Folder Watch
+</details>
 
-The **Folder Watch (Advanced)** panel is at the bottom of `/settings`, is
-collapsed by default, and can poll an existing
-Windows, UNC, or Linux-mounted folder. It waits for a file's size and mtime to
-remain stable, then sends it through the same Celery compression queue used by
-uploads. It supports recursive scanning, new-only or existing-file processing,
-an explicit profile, same-folder or specific-folder output, and keep/delete/
-move-after-success behavior. **Stable seconds** is the safety delay before a
-file is considered finished: the watcher requires the file size and modified
-time to remain unchanged for that many seconds before starting compression.
-It is a quiet-period safety delay, not the video's duration and not the total
-processing time.
-The default is 5 seconds; use a longer value for slow network copies. The
-polling interval controls how often the folder is checked and is separate from
-the stable-file delay. Deletion or moving happens only after the output is
-non-empty and passes FFprobe validation. Folder Watch state is persisted in
-the application settings file and is not an arbitrary public-path API.
+<details>
+<summary><b>Reverse proxy configuration (Nginx / Traefik / Apache SSE)</b></summary>
 
-### Settings UI
+Disable response buffering for `/api/stream/` so real-time Server-Sent Events progress reaches the browser immediately instead of appearing stuck at 0%:
 
-Manage settings at `/settings` with no container restart required:
-
-- **Authentication** — enable/disable, manage credentials
-- **Default Presets** — target size, codec, quality, container defaults
-- **Codec Visibility** — enable/disable NVIDIA, Intel/VAAPI, and CPU codecs
-- **Preset Profiles** — create named presets for quick access
-- **Worker Concurrency** — adjust parallel job limit
-- **Size Buttons** — customize the target size quick-pick buttons
-- **GPU Support Reference** — hardware encoding compatibility at `/gpu-support`
-
-The direct API is documented in [`docs/API.md`](docs/API.md). The same routes
-are available from Docker and the native Windows app, including single-file
-and batch upload, status polling, cancellation, and downloads.
-
-The Folder Watch panel is also available under Settings for optional
-cross-platform polling of stable files through the normal queue.
-
-## Performance & Concurrency
-
-8mb.local supports multiple parallel compression jobs. The default
-`WORKER_CONCURRENCY=auto` selects a bounded starting ceiling from live
-available system RAM, physical CPU cores, and detected NVIDIA VRAM. For
-NVIDIA, the worker also checks free VRAM before each encode. If another
-application consumes GPU memory, new encodes wait; when memory becomes
-available again, queued work can start. This is resource-aware admission, not
-a guarantee of maximum NVENC sessions. A 16 GB card such as an RTX 4070 Ti
-SUPER therefore starts higher than a 3–6 GB GTX 1060, while numeric values
-remain available as manual overrides. The selector never reserves the
-reported memory; `MEDIA_MEMORY_LIMIT_GB` remains the separate media admission
-budget.
-
-Use the Settings page to switch between **Automatic (recommended)** and a
-manual limit. Automatic mode can scale active encode admission down and up
-without restarting when live GPU memory changes. Changing the configured
-manual limit still requires a container or desktop-app restart because it
-changes the worker pool ceiling.
-
-> **Manual setting change:** restart the container or desktop app after
-> changing the configured worker limit. Automatic VRAM/RAM admission keeps
-> adapting while it runs.
-
-## Reverse Proxy Configuration
-
-SSE (Server-Sent Events) requires special proxy configuration to prevent buffering.
-
-### Nginx / Nginx Proxy Manager
-
+**Nginx / Nginx Proxy Manager**
 ```nginx
 location /api/stream/ {
     proxy_pass http://backend:8001;
@@ -666,10 +260,7 @@ location /api/stream/ {
 }
 ```
 
-In **Nginx Proxy Manager**: Edit Proxy Host → Advanced tab → Custom Nginx Configuration.
-
-### Traefik
-
+**Traefik**
 ```yaml
 labels:
   - "traefik.http.middlewares.no-buffer.buffering.maxRequestBodyBytes=0"
@@ -677,8 +268,7 @@ labels:
   - "traefik.http.routers.8mblocal.middlewares=no-buffer"
 ```
 
-### Apache
-
+**Apache**
 ```apache
 <Location /api/stream/>
     ProxyPass http://backend:8001/api/stream/
@@ -688,121 +278,112 @@ labels:
 </Location>
 ```
 
-**Why this matters**: Without `proxy_buffering off`, your proxy buffers the entire SSE stream and delivers all progress events at once when the job completes — progress appears stuck at 0% until done.
+</details>
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+  A[Browser / SvelteKit UI] -- Upload & SSE --> B(FastAPI Backend)
+  B -- Enqueue --> C[Redis]
+  D[Celery Worker + FFmpeg 8.1.4] -- Progress & Logs --> C
+  B -- Pub/Sub Relay --> A
+  D -- Outputs --> E[outputs/]
+  A -- Download --> B
+```
+
+| Layer | Stack | Role |
+| :--- | :--- | :--- |
+| **Frontend** | SvelteKit 3 + Vite 8 + Tailwind | Drag-and-drop UI, preview/trim, size estimates, SSE progress/logs |
+| **Backend API** | FastAPI | Upload staging, whitelisted `ffprobe`, SSE relay, downloads, Folder Watch |
+| **Worker** | Celery + FFmpeg `n8.1.4` | GPU/CPU transcoding, two-pass/VBV sizing, automatic retries & fallback |
+| **Transport** | Redis (Docker) / In-process queue (Desktop) | Job queue and live progress pub/sub |
+
+Native **Windows** and **macOS** desktop builds package the exact same frontend, backend, worker, and FFmpeg pipeline into a single app with an in-process queue and native WebView—no Docker, Redis, Python, or Node.js required.
+
+---
 
 ## Troubleshooting
 
-### Container won't start with `--gpus all`
+<details>
+<summary><b>Common issues &amp; quick diagnostic commands</b></summary>
 
-If the host has no NVIDIA GPU, Docker's NVIDIA runtime hook will abort:
-
-```
-nvidia-container-cli: initialization error: WSL environment detected but no adapters were found
-```
-
-**Fix**: Remove `--gpus all` and any `NVIDIA_*` environment variables. The app will start in CPU mode automatically.
-
-### NVENC not working
-
-**1. Missing NVIDIA_DRIVER_CAPABILITIES**
-
-Symptom: `Cannot load libnvidia-encode.so.1`
-
-Fix: Add the environment variable to your docker run or compose:
+| Symptom | Fix |
+| :--- | :--- |
+| **Container fails on `--gpus all`** (`nvidia-container-cli` error) | Host has no NVIDIA GPU or Toolkit. Remove `--gpus all` and `NVIDIA_*` env vars to run in CPU mode, or install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html). |
+| **NVENC missing** (`Cannot load libnvidia-encode.so.1`) | Pass `-e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` and ensure NVIDIA driver `535+` is installed on the host. |
+| **Progress bar stuck at 0%** | Your reverse proxy is buffering SSE. Disable buffering on `/api/stream/` (see Reverse Proxy Configuration above). |
+| **Permission denied on `uploads/` or `outputs/`** | Fix bind-mount ownership (`chown $USER:$USER uploads outputs`). |
+| **Port 8001 already in use** | Remap host port, e.g. `-p 8080:8001`. |
 
 ```bash
--e NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
+docker ps | grep 8mblocal
+docker logs -f 8mblocal
+docker exec 8mblocal nvidia-smi
+docker exec 8mblocal ffmpeg -hide_banner -encoders | grep -E 'nvenc|qsv|vaapi|svtav1|264|265'
 ```
 
-This tells the Container Toolkit to mount NVENC libraries into the container.
+</details>
 
-**2. Driver too old (NVENC API mismatch)**
+---
 
-Symptom: `Driver does not support the required nvenc API version. Required: 13.0 Found: 12.1`
+## Community Instances
 
-This means your NVIDIA driver is 535.x or older. You need driver 550+.
+Public deployments run by community members. Open a PR to add yours:
+
+| Site | Notes |
+| :--- | :--- |
+| [fits.video](https://fits.video/) | Free, open-source online compressor powered by 8mb.local |
+
+---
+
+## Development & Release Testing
+
+<details>
+<summary><b>Running tests, end-to-end validation, &amp; local multi-platform releases</b></summary>
+
+### Automated Tests & E2E Harness
 
 ```bash
-# Debian 12
-wget https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb
-sudo dpkg -i cuda-keyring_1.1-1_all.deb
-sudo apt update && sudo apt install nvidia-driver
-sudo reboot
+python -m pip install -r requirements.txt pytest httpx==0.27.2
 
-# Ubuntu
-sudo add-apt-repository ppa:graphics-drivers/ppa
-sudo apt update && sudo apt install nvidia-driver-550
-sudo reboot
+# Unit & API tests
+PYTHONPATH=. pytest worker/tests shared/tests tests
+PYTHONPATH=backend-api:worker:. pytest backend-api/tests
+
+# Disposable local end-to-end test (no Docker or GPU required)
+PYTHONPATH=backend-api:worker:. python scripts/e2e_test.py --mode local --profile quick \
+  --codecs libx264,h264_qsv,h264_vaapi,h264_nvenc
+
+# Disposable Docker end-to-end test
+docker build -t 8mb.local:e2e .
+python scripts/e2e_test.py --mode docker --docker-image 8mb.local:e2e
 ```
 
-Verify after reboot: `nvidia-smi` should show driver 550+.
+### Version Synchronization & Local Windows/Docker Release
 
-**3. Missing NVIDIA Container Toolkit**
+The root [`VERSION`](VERSION) file is the single source of truth across UI, API, Docker, Windows, macOS, and Android. Synchronize and verify with `scripts/set-version.ps1` and `scripts/check-version.ps1`, or run the full local release script on Windows:
 
-```bash
-# Install (Debian/Ubuntu)
-curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-  | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-distribution=$(. /etc/os-release; echo $ID$VERSION_ID)
-curl -s -L https://nvidia.github.io/libnvidia-container/$distribution/libnvidia-container.list \
-  | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
-  | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit
-sudo systemctl restart docker
+```powershell
+.\release-local.ps1 -Version 144.0.1.0 -DryRun   # Validate tools and plan
+.\release-local.ps1 -Version 144.0.1.0           # Build EXE, Setup, MSIX, and Docker image
+.\windows\test-release.ps1 -Build -Install       # Build, silently install/uninstall, and smoke-test
 ```
 
-**If you can't upgrade the driver**, the system will automatically fall back to CPU encoding. Your videos will still compress — just slower.
+GitHub Actions workflows also build and publish multi-arch Docker images (`.github/workflows/docker-release.yml`), Windows x64/ARM64 + Store MSIX (`windows-exe.yml`), macOS ARM64 (`macos-arm64.yml`), signed Android APK/AAB (`android-release.yml`), and GitHub Releases (`github-release.yml`).
 
-### Progress bar stuck at 0%
+</details>
 
-**Cause**: Reverse proxy buffering SSE responses.
+---
 
-**Fix**: Add `proxy_buffering off;` for the `/api/stream/` location. See [Reverse Proxy Configuration](#reverse-proxy-configuration).
+## Security, Privacy & License
 
-### File slightly over target size
+- **Security:** User-input `ffprobe`/`ffmpeg` calls enforce `-protocol_whitelist file` and an explicit self-contained media `-format_whitelist`. Enable `AUTH_ENABLED=true` (or an authenticated reverse proxy/VPN) before exposing 8mb.local beyond localhost or a trusted LAN. To report a vulnerability privately, see [`SECURITY.md`](SECURITY.md).
+- **Privacy:** All media processing happens locally on your hardware. The Android app requests no `INTERNET` permission. See [`PRIVACY.md`](PRIVACY.md).
+- **License:**
+  - **Android app (`android/`) and F-Droid store metadata (`fastlane/metadata/android/`):** [GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](android/LICENSE).
+  - **All other components (Docker, backend API, worker, frontend, Windows, macOS):** [Creative Commons Attribution-NonCommercial 4.0 International (`CC BY-NC 4.0`)](LICENSE). Commercial use requires a separate license — please contact the maintainer directly.
 
-This is handled automatically. If the output exceeds the target by more than 2%, the system re-encodes with a reduced bitrate (up to 2 retries). You'll see a notification and hear an audio alert.
-
-### General issues
-
-| Problem | Solution |
-|---------|----------|
-| Permission denied on uploads/outputs | `chmod 777 uploads outputs` or `chown $USER:$USER uploads outputs` |
-| Port already in use | Change mapping: `-p 8080:8001` |
-| Container won't start | `docker logs 8mblocal` to check errors; `docker rm -f 8mblocal` and retry |
-| FFmpeg errors | Check logs in the UI; try the CPU fallback paths: SVT-AV1 (`libsvtav1`), x265 (`libx265`), or x264 (`libx264`) |
-
-### Quick Diagnostic Commands
-
-```bash
-docker ps | grep 8mblocal              # Is it running?
-docker logs 8mblocal                   # Startup and runtime logs
-docker exec 8mblocal nvidia-smi        # GPU visible?
-docker exec 8mblocal ffmpeg -hide_banner -encoders 2>&1 | grep nvenc  # NVENC available?
-docker restart 8mblocal                # Restart
-docker logs -f 8mblocal               # Live log tail
-```
-
-## Security
-
-- All user-input `ffprobe` and `ffmpeg` invocations enforce `-protocol_whitelist file` and an explicit self-contained media `-format_whitelist` allowlist to block playlist and indirect-reference demuxers.
-- `AUTH_ENABLED` defaults to `false` for convenient localhost/LAN use. Set `AUTH_ENABLED=true` with strong credentials (or place 8mb.local behind an authenticated reverse proxy/VPN) before exposing it to an untrusted network.
-- To report a security vulnerability privately, see [`SECURITY.md`](SECURITY.md).
-
-## License
-
-- **Android app (`android/`) and F-Droid store metadata (`fastlane/metadata/android/`):** [GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](android/LICENSE).
-- **All other components (Docker, backend API, worker, frontend, Windows, macOS):** [Creative Commons Attribution-NonCommercial 4.0 International (`CC BY-NC 4.0`)](LICENSE). You are free to use, share, and adapt those components for non-commercial purposes with appropriate attribution. Commercial use requires a separate license — please contact me directly.
-
-## Contributing
-
-Pull requests welcome! Please ensure Docker builds succeed and test with your GPU hardware.
-
-## Privacy
-
-The Android app processes selected media locally and does not request Internet
-access. See the full [privacy policy](PRIVACY.md).
-
-## Support
-
-For issues, questions, or feature requests, please open an issue on GitHub.
+Pull requests and issues are welcome on [GitHub](https://github.com/JMS1717/8mb.local/issues).
