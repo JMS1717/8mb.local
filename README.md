@@ -20,11 +20,16 @@ require Android 10 or newer.
 
 **[Get the Android APK from GitHub Releases](https://github.com/JMS1717/8mb.local/releases)**
 and follow the [Android installation guide](android/README.md#install-the-android-app).
-Only APKs explicitly listed as Android release downloads are intended for
-installation; unsigned APKs and development artifacts are not releases.
+F-Droid packaging metadata and store listing assets are included under
+[`fastlane/metadata/android/`](fastlane/metadata/android/en-US/) and
+[`android/fdroid/`](android/fdroid/README.md) (licensed `GPL-3.0-or-later`).
+Only APKs explicitly listed as Android release downloads (or built from source
+by F-Droid) are intended for installation; unsigned APKs and development
+artifacts are not releases.
 
-[Windows downloads](https://github.com/JMS1717/8mb.local/releases) ·
-[Apple Silicon build guide](macos/README.md) · [Docker setup](#installation)
+[Windows downloads (EXE, Installer, Store MSIX)](https://github.com/JMS1717/8mb.local/releases) ·
+[Apple Silicon macOS](macos/README.md) · [Android & F-Droid](android/README.md) ·
+[Docker Hub](https://hub.docker.com/r/jms1717/8mblocal) · [Docker setup](#installation)
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=1YDjDtZ21lc">
@@ -47,6 +52,7 @@ installation; unsigned APKs and development artifacts are not releases.
 - [Performance & Concurrency](#performance--concurrency)
 - [Reverse Proxy Configuration](#reverse-proxy-configuration)
 - [Troubleshooting](#troubleshooting)
+- [Security](#security)
 - [License](#license)
 - [Privacy](#privacy)
 - [Support](#support)
@@ -777,11 +783,16 @@ docker restart 8mblocal                # Restart
 docker logs -f 8mblocal               # Live log tail
 ```
 
+## Security
+
+- All user-input `ffprobe` and `ffmpeg` invocations enforce `-protocol_whitelist file` and an explicit self-contained media `-format_whitelist` allowlist to block playlist and indirect-reference demuxers.
+- `AUTH_ENABLED` defaults to `false` for convenient localhost/LAN use. Set `AUTH_ENABLED=true` with strong credentials (or place 8mb.local behind an authenticated reverse proxy/VPN) before exposing it to an untrusted network.
+- To report a security vulnerability privately, see [`SECURITY.md`](SECURITY.md).
+
 ## License
 
-Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
-
-You are free to use, share, and adapt this project for non-commercial purposes with appropriate attribution. Commercial use requires a separate license — please contact me directly.
+- **Android app (`android/`) and F-Droid store metadata (`fastlane/metadata/android/`):** [GNU General Public License v3.0 or later (`GPL-3.0-or-later`)](android/LICENSE).
+- **All other components (Docker, backend API, worker, frontend, Windows, macOS):** [Creative Commons Attribution-NonCommercial 4.0 International (`CC BY-NC 4.0`)](LICENSE). You are free to use, share, and adapt those components for non-commercial purposes with appropriate attribution. Commercial use requires a separate license — please contact me directly.
 
 ## Contributing
 

@@ -1,0 +1,1 @@
+Compress videos offline to exact file sizes with hardware AV1, HEVC & H.264

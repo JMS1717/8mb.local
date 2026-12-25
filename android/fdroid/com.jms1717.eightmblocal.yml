@@ -1,0 +1,27 @@
+Categories:
+  - Multimedia
+License: GPL-3.0-or-later
+AuthorName: JMS1717
+WebSite: https://github.com/JMS1717/8mb.local
+SourceCode: https://github.com/JMS1717/8mb.local
+IssueTracker: https://github.com/JMS1717/8mb.local/issues
+Changelog: https://github.com/JMS1717/8mb.local/blob/main/CHANGELOG.md
+
+AutoName: 8mb.local
+
+RepoType: git
+Repo: https://github.com/JMS1717/8mb.local.git
+
+Builds:
+  - versionName: 144.0.1
+    versionCode: 144000100
+    commit: main
+    subdir: android/app
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+UpdateCheckData: android/app/build.gradle.kts|versionCode\s*=\s*(\d+)|.|versionName\s*=\s*"([^"]+)"
+CurrentVersion: 144.0.1
+CurrentVersionCode: 144000100

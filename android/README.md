@@ -26,6 +26,15 @@ The v143 release switches from the earlier preview signing key to a permanent
 key. Preview users must uninstall once, which resets app-local history/settings.
 Videos already saved to the gallery are separate from app-local storage.
 
+## F-Droid & license
+
+The standalone Android app under `android/` and its Fastlane store listing under
+[`fastlane/metadata/android/en-US/`](../fastlane/metadata/android/en-US/) are
+licensed under **GPL-3.0-or-later** ([`android/LICENSE`](LICENSE)). The app
+requests no `INTERNET` permission, includes no proprietary SDKs, and omits
+Google Play's `DependencyInfoBlock`. See [`android/fdroid/README.md`](fdroid/README.md)
+for the ready-to-submit F-Droid `fdroiddata` recipe and submission steps.
+
 ## Desktop workflow parity
 
 - Android Photo Picker for one video or an automatic multi-video batch

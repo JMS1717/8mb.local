@@ -1,3 +1,11 @@
+Note on License Scope:
+- The standalone Android application under `android/` and its store metadata
+  and graphics under `fastlane/metadata/android/` are licensed under the
+  GNU General Public License v3.0 or later (SPDX: GPL-3.0-or-later). See
+  `android/LICENSE` for the full license text.
+- All other components of this repository are licensed under Creative Commons
+  Attribution-NonCommercial 4.0 International (CC BY-NC 4.0) below.
+
 Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
 
 You are free to:

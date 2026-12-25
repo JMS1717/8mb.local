@@ -1,0 +1,28 @@
+8mb.local is a fast, 100% offline video compressor for Android. Pick one video or a whole batch, choose an exact target file size (like 8 MB, 19.7 MB, 50 MB, or any custom size), and let your device's hardware video encoder shrink it cleanly—ready to share on Discord, Matrix, Signal, email, or anywhere with strict upload limits.
+
+No server required. No accounts. No ads. No trackers. Not even an Internet permission.
+
+Key Features
+
+* Exact target-size compression: Pick from one-tap presets (4 MB, 5 MB, 8 MB, 9.7 MB, 19.7 MB, 50 MB, 100 MB), enter a custom megabyte target, or switch to direct video bitrate mode.
+* Automatic hardware acceleration: Real startup probes test which hardware encoders actually work on your phone or tablet—automatically selecting the best working option across AV1, HEVC (H.265), and H.264 using Android Media3 Transformer and MediaCodec, with software fallback available when needed.
+* Smart size fitting: Automatically caps audio budget to preserve video quality and retries with a tightened bitrate if an output lands over your target size.
+* Batch & Share-sheet workflow: Compress multiple videos in one queue or share videos directly from your gallery into 8mb.local.
+* Fine-grained output controls:
+  - Resolution caps (Source, 240p, 360p, 480p, 720p, 1080p, 1440p, 2160p) plus automatic resolution selection for tight bitrates
+  - Frame-rate caps (Source, 24, 30, 48, 60, 120 fps)
+  - Start/end video trimming
+  - Audio codec selection (Opus, AAC, or Mute), custom audio bitrates, and audio-only .m4a extraction
+* Preview, save, and share: Preview compressed videos inside the app before sharing. Completed videos save automatically to DCIM/8mb.local (and audio to Music/8mb.local) on Android 10+, with Save As support on Android 8–9 and local job history.
+
+Privacy & Open Source
+
+* Completely offline: 8mb.local does not request the INTERNET permission. Your videos never leave your device.
+* Minimal permissions: Uses Android's native Photo Picker so no broad storage permission is required.
+* Free and open-source software (GPL-3.0-or-later) with zero proprietary SDKs, zero analytics, and zero telemetry.
+
+Notes
+
+* Requires Android 8.0 (API 26) or newer.
+* Available hardware codecs (AV1, HEVC, H.264) depend on your device's chipset.
+* Automatic camera-roll saving and Opus audio require Android 10 or newer (Android 8–9 uses Save As and AAC).

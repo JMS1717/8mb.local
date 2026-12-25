@@ -48,6 +48,11 @@ android {
     }
 
     buildFeatures { compose = true }
+    dependenciesInfo {
+        // Omit Google's encrypted DependencyInfoBlock for F-Droid and reproducible APKs.
+        includeInApk = false
+        includeInBundle = false
+    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

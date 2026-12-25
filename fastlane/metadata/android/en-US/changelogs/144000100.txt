@@ -1,0 +1,3 @@
+- Added F-Droid Fastlane store metadata, refreshed v144 dark-indigo icon and feature graphic, and disabled Play DependencyInfoBlock for clean reproducible APKs.
+- Licensed the standalone Android app under GPL-3.0-or-later.
+- Includes v144 progressive size-fitting retries, minimum bitrate floor detection, 25% auto-audio cap, friendly error hints, and updated geometric 8 adaptive launcher icon.
