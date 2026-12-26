@@ -1,0 +1,2 @@
+- Enabled R8 code and resource shrinking for smaller, faster Android release APKs.
+- Configured deterministic reproducible release builds for F-Droid verification.

@@ -1,5 +1,20 @@
 # Changelog
 
+## [v144.0.2] - 2026-12-25
+
+### Android R8 shrinking & reproducible F-Droid builds
+
+- Enabled R8 code minification (`isMinifyEnabled = true`) and resource
+  shrinking (`isShrinkResources = true`) with ProGuard rules for Android
+  release builds.
+- Disabled AGP `vcsInfo` embedding (`vcsInfo.include = false`) and isolated
+  the signed release build invocation so GitHub Release APKs are reproducible
+  with F-Droid's source builds.
+- Updated F-Droid metadata (`android/fdroid/com.jms1717.eightmblocal.yml`) with
+  `Binaries` and `AllowedAPKSigningKeys` for reproducible builds and removed
+  redundant `WebSite` and `UpdateCheckData` fields.
+- Synchronized all platform versions to `144.0.2.0`.
+
 ## [v144.0.1] - 2026-12-23
 
 ### Security hotfix

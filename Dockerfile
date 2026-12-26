@@ -217,7 +217,7 @@ RUN sed -i 's/\r$//' /app/entrypoint.sh \
 
 # Build metadata placed late to preserve layer caching across version bumps.
 # scripts/set-version.ps1 keeps the default synchronized with root VERSION.
-ARG BUILD_VERSION=144.0.1.0
+ARG BUILD_VERSION=144.0.2.0
 ENV APP_VERSION=${BUILD_VERSION}
 ARG BUILD_COMMIT=unknown
 ENV BUILD_COMMIT=${BUILD_COMMIT}

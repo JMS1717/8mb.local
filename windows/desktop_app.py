@@ -24,7 +24,7 @@ from typing import Any
 from pathlib import Path
 
 # Generated from the root VERSION file by scripts/set-version.ps1.
-DESKTOP_VERSION = "144.0.1.0"
+DESKTOP_VERSION = "144.0.2.0"
 
 # Keep native handles alive for the lifetime of the process.
 _INSTANCE_LOCK_HANDLE: Any = None

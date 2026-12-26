@@ -26,8 +26,8 @@ android {
         applicationId = "com.jms1717.eightmblocal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 144000100
-        versionName = "144.0.1"
+        versionCode = 144000200
+        versionName = "144.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -43,6 +43,12 @@ android {
     }
     buildTypes {
         getByName("release") {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             if (releaseSigningConfigured) signingConfig = signingConfigs.getByName("release")
         }
     }
@@ -52,6 +58,10 @@ android {
         // Omit Google's encrypted DependencyInfoBlock for F-Droid and reproducible APKs.
         includeInApk = false
         includeInBundle = false
+    }
+    vcsInfo {
+        // Keep release APKs deterministic across CI and F-Droid build environments.
+        include = false
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     compileOptions {

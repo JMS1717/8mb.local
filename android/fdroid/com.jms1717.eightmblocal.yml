@@ -2,7 +2,6 @@ Categories:
   - Multimedia
 License: GPL-3.0-or-later
 AuthorName: JMS1717
-WebSite: https://github.com/JMS1717/8mb.local
 SourceCode: https://github.com/JMS1717/8mb.local
 IssueTracker: https://github.com/JMS1717/8mb.local/issues
 Changelog: https://github.com/JMS1717/8mb.local/blob/main/CHANGELOG.md
@@ -11,17 +10,19 @@ AutoName: 8mb.local
 
 RepoType: git
 Repo: https://github.com/JMS1717/8mb.local.git
+Binaries: https://github.com/JMS1717/8mb.local/releases/download/v%v/8mblocal-%v-android.apk
 
 Builds:
-  - versionName: 144.0.1
-    versionCode: 144000100
-    commit: main
+  - versionName: 144.0.2
+    versionCode: 144000200
+    commit: v144.0.2
     subdir: android/app
     gradle:
       - yes
 
+AllowedAPKSigningKeys: 96dbd77c852a382eafe9ac07cf5c59bb57300bb63a0ab7971e664cc7455cbbd9
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-UpdateCheckData: android/app/build.gradle.kts|versionCode\s*=\s*(\d+)|.|versionName\s*=\s*"([^"]+)"
-CurrentVersion: 144.0.1
-CurrentVersionCode: 144000100
+CurrentVersion: 144.0.2
+CurrentVersionCode: 144000200

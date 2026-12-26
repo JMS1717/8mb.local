@@ -66,7 +66,7 @@ jobs:
 
       - name: Test and build signed release
         working-directory: android
-        run: gradle -PinstrumentedBuildType=release verifyReleaseSigning testReleaseUnitTest lintRelease assembleRelease bundleRelease assembleReleaseAndroidTest
+        run: gradle verifyReleaseSigning testReleaseUnitTest lintRelease assembleRelease bundleRelease
 
       - name: Verify APK and bundle signatures
         shell: bash
@@ -82,6 +82,10 @@ jobs:
           sha256sum "$apk" > "$RUNNER_TEMP/tested-apk.sha256"
           jarsigner -verify -verbose -certs "$aab" | tee "$RUNNER_TEMP/aab-signature.txt"
           grep -q 'jar verified.' "$RUNNER_TEMP/aab-signature.txt"
+
+      - name: Build release instrumentation test APK
+        working-directory: android
+        run: gradle -PinstrumentedBuildType=release assembleReleaseAndroidTest
 
       - name: Enable KVM acceleration
         run: sudo chmod 666 /dev/kvm

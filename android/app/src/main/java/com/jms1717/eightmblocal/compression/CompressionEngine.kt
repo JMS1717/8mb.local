@@ -543,7 +543,7 @@ class CompressionEngine(
         attempted: List<String>,
     ) {
         val json = JSONObject()
-            .put("version", "144.0.1")
+            .put("version", "144.0.2")
             .put("requested_mime", request.videoMime)
             .put("actual_encoder", result.actualEncoder)
             .put("hardware_used", result.hardwareUsed)
