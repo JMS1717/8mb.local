@@ -26,8 +26,8 @@ android {
         applicationId = "com.jms1717.eightmblocal"
         minSdk = 26
         targetSdk = 36
-        versionCode = 144000200
-        versionName = "144.0.2"
+        versionCode = 144000300
+        versionName = "144.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

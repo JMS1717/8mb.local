@@ -1,0 +1,3 @@
+- Fixed background batch crashes on Android 12+ by running the entire batch queue inside one foreground service.
+- Fixed 240p and 480p H.264 failures on 16:9 videos by rounding output dimensions to even pixels while preserving orientation.
+- Added clear over-target warnings (with lower-resolution/trim advice) and fixed 24 fps capping, screen rotation state, skipping unreadable batch files, dynamic header version, Recent jobs contrast, and light-mode status bar icons.

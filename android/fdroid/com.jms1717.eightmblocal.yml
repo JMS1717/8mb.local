@@ -10,12 +10,13 @@ AutoName: 8mb.local
 
 RepoType: git
 Repo: https://github.com/JMS1717/8mb.local.git
-Binaries: https://github.com/JMS1717/8mb.local/releases/download/v%v/8mblocal-%v-android.apk
+Binaries: 
+  https://github.com/JMS1717/8mb.local/releases/download/v%v/8mblocal-%v-android.apk
 
 Builds:
-  - versionName: 144.0.2
-    versionCode: 144000200
-    commit: v144.0.2
+  - versionName: 144.0.3
+    versionCode: 144000300
+    commit: main
     subdir: android/app
     gradle:
       - yes
@@ -24,5 +25,5 @@ AllowedAPKSigningKeys: 96dbd77c852a382eafe9ac07cf5c59bb57300bb63a0ab7971e664cc74
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 144.0.2
-CurrentVersionCode: 144000200
+CurrentVersion: 144.0.3
+CurrentVersionCode: 144000300

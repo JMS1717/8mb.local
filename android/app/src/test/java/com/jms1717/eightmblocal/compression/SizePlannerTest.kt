@@ -70,4 +70,42 @@ class SizePlannerTest {
         assertFalse(SizePlanner.isFloorReached(10_000_000L, 9_900_000L))
         assertFalse(SizePlanner.isFloorReached(null, 9_900_000L))
     }
+
+    @Test fun evenShortSideAvoidsOddEncoderDimensions() {
+        // 16:9 1080p -> 240p and 480p produce even short sides; Presentation.copyWithUnsetSideRoundedTo(2) rounds long side.
+        assertEquals(240, SizePlanner.evenShortSideForScale(1920, 1080, 240))
+        assertEquals(480, SizePlanner.evenShortSideForScale(1920, 1080, 480))
+        // Portrait 1080x1920 -> 480p returns 480 short side.
+        assertEquals(480, SizePlanner.evenShortSideForScale(1080, 1920, 480))
+        // Odd requested target rounds down to even.
+        assertEquals(478, SizePlanner.evenShortSideForScale(1920, 1080, 479))
+        // Even source at "Source" (null) needs no scaling.
+        assertNull(SizePlanner.evenShortSideForScale(1920, 1080, null))
+        // Odd-width source at "Source" still triggers even rounding.
+        assertEquals(480, SizePlanner.evenShortSideForScale(853, 480, null))
+        assertEquals(240, SizePlanner.evenShortSideForScale(427, 240, null))
+    }
+
+    @Test fun overTargetWarningIncludesActualTargetAndActionableAdvice() {
+        val standard = SizePlanner.formatOverTargetMessage(
+            actualBytes = 8_749_343L,
+            targetMb = 8.0,
+            hitBitrateFloor = false,
+            encoderLabel = "Software: c2.android.avc.encoder",
+        )
+        assertTrue(standard.contains("Saved over target"))
+        assertTrue(standard.contains("8.34 MB"))
+        assertTrue(standard.contains("8 MB target"))
+        assertTrue(standard.contains("lowering resolution"))
+        assertTrue(standard.contains("trimming"))
+
+        val floor = SizePlanner.formatOverTargetMessage(
+            actualBytes = 12_111_052L,
+            targetMb = 4.0,
+            hitBitrateFloor = true,
+            encoderLabel = "Software: c2.android.avc.encoder",
+        )
+        assertTrue(floor.contains("minimum bitrate reached"))
+        assertTrue(floor.contains("4 MB target"))
+    }
 }

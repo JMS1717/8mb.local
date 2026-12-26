@@ -9,7 +9,6 @@ import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.AudioEncoderSettings
@@ -58,6 +57,9 @@ data class CompressionResult(
     val hardwareUsed: Boolean,
     val fallbackOccurred: Boolean,
     val bitrateRetried: Boolean,
+    val targetBytes: Long? = null,
+    val targetMissed: Boolean = false,
+    val hitBitrateFloor: Boolean = false,
 )
 
 interface CompressionListener {
@@ -392,14 +394,24 @@ class CompressionEngine(
                     onSuccess = { savedBytes ->
                         val hardware = HardwareCodecSelector.isHardwareName(actualName)
                         val fallback = candidateIndex > 0 || !hardware
+                        val enforcedTargetBytes = if (request.videoBitrateOverride == null) targetBytes else null
+                        val targetMissed = enforcedTargetBytes != null &&
+                            SizePlanner.exceedsTolerance(savedBytes, enforcedTargetBytes)
+                        val hitBitrateFloor = targetMissed && (
+                            effectiveBitrate <= SizePlanner.MIN_VIDEO_BITRATE_BPS ||
+                                SizePlanner.isFloorReached(previousBytes, savedBytes)
+                            )
                         val result = CompressionResult(
-                            request.outputUri,
-                            savedBytes,
-                            request.videoMime,
-                            actualName,
-                            hardware,
-                            fallback,
-                            retryCount > 0,
+                            outputUri = request.outputUri,
+                            actualBytes = savedBytes,
+                            requestedMime = request.videoMime,
+                            actualEncoder = actualName,
+                            hardwareUsed = hardware,
+                            fallbackOccurred = fallback,
+                            bitrateRetried = retryCount > 0,
+                            targetBytes = enforcedTargetBytes,
+                            targetMissed = targetMissed,
+                            hitBitrateFloor = hitBitrateFloor,
                         )
                         writeDiagnostic(request, result, candidates.map { it.name })
                         listener.onComplete(result)
@@ -425,7 +437,8 @@ class CompressionEngine(
                 transformer = null
                 val isVideoEncoderError =
                     exportException.errorCode == ExportException.ERROR_CODE_ENCODER_INIT_FAILED ||
-                        exportException.errorCode == ExportException.ERROR_CODE_ENCODING_FAILED
+                        exportException.errorCode == ExportException.ERROR_CODE_ENCODING_FAILED ||
+                        exportException.errorCode == ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED
                 if (isVideoEncoderError && candidateIndex + 1 < candidates.size) {
                     attempt(
                         request,
@@ -440,6 +453,7 @@ class CompressionEngine(
                     val category = when (exportException.errorCode) {
                         ExportException.ERROR_CODE_ENCODER_INIT_FAILED,
                         ExportException.ERROR_CODE_ENCODING_FAILED,
+                        ExportException.ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED,
                         -> "Video encoder failed"
                         ExportException.ERROR_CODE_MUXING_FAILED -> "Container muxing failed"
                         ExportException.ERROR_CODE_IO_FILE_NOT_FOUND -> "Input file could not be read"
@@ -469,15 +483,16 @@ class CompressionEngine(
             .setClippingConfiguration(clip)
             .build()
         val videoEffects = mutableListOf<Effect>()
-        val sourceShortSide = media.shortSide
-        val targetShortSide = request.maxHeight?.takeIf {
-            it > 0 && (sourceShortSide <= 0 || it < sourceShortSide)
-        }
-        targetShortSide?.let {
-            videoEffects += Presentation.createForShortSide(it)
+        val evenTargetShortSide = SizePlanner.evenShortSideForScale(
+            media.displayWidth,
+            media.displayHeight,
+            request.maxHeight,
+        )
+        evenTargetShortSide?.let {
+            videoEffects += Presentation.createForShortSide(it).copyWithUnsetSideRoundedTo(2)
         }
         request.maxFps?.takeIf { it > 0 }?.let { capFps ->
-            videoEffects += FrameDropEffect.createDefaultFrameDropEffect(capFps.toFloat())
+            videoEffects += FrameRateCapEffect(capFps.toFloat())
         }
         val edited = EditedMediaItem.Builder(mediaItem)
             .setRemoveAudio(!request.keepAudio)
@@ -543,7 +558,7 @@ class CompressionEngine(
         attempted: List<String>,
     ) {
         val json = JSONObject()
-            .put("version", "144.0.2")
+            .put("version", "144.0.3")
             .put("requested_mime", request.videoMime)
             .put("actual_encoder", result.actualEncoder)
             .put("hardware_used", result.hardwareUsed)
@@ -551,6 +566,8 @@ class CompressionEngine(
             .put("bitrate_retry", result.bitrateRetried)
             .put("actual_bytes", result.actualBytes)
             .put("target_mb", request.targetMb)
+            .put("target_missed", result.targetMissed)
+            .put("hit_bitrate_floor", result.hitBitrateFloor)
             .put("target_mode", if (request.videoBitrateOverride == null) "size" else "bitrate")
             .put("target_video_kbps", request.videoBitrateOverride?.div(1000) ?: 0)
             .put("max_height", request.maxHeight ?: 0)

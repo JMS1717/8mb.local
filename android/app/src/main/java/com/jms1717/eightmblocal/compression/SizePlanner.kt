@@ -1,12 +1,14 @@
 package com.jms1717.eightmblocal.compression
 
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.min
 
 object SizePlanner {
     internal const val CONTAINER_OVERHEAD_RATIO = 0.03
     const val MIN_VIDEO_BITRATE_BPS = 64_000
-    const val MAX_BITRATE_RETRIES = 2
+    const val MAX_BITRATE_RETRIES = 3
     private const val RETRY_SAFETY_FACTOR = 0.96
     private const val STALLED_DELTA_RATIO = 0.01
     private const val STALLED_STEP_DOWN = 0.88
@@ -82,4 +84,51 @@ object SizePlanner {
 
     fun exceedsTolerance(actualBytes: Long, targetBytes: Long): Boolean =
         actualBytes > targetBytes
+
+    fun roundDownEven(value: Int): Int = (value and 1.inv()).coerceAtLeast(2)
+
+    /**
+     * Returns an even short-side length to pass to
+     * `Presentation.createForShortSide(shortSide).copyWithUnsetSideRoundedTo(2)`,
+     * or null when no scaling is required and both source dimensions are already even.
+     */
+    fun evenShortSideForScale(displayWidth: Int, displayHeight: Int, requestedMaxHeight: Int?): Int? {
+        val sourceShortSide = if (displayWidth > 0 && displayHeight > 0) {
+            min(displayWidth, displayHeight)
+        } else {
+            0
+        }
+        val target = requestedMaxHeight?.takeIf {
+            it > 0 && (sourceShortSide <= 0 || it < sourceShortSide)
+        }
+        if (target != null) {
+            return roundDownEven(target)
+        }
+        if (displayWidth > 0 && displayHeight > 0 && (displayWidth % 2 != 0 || displayHeight % 2 != 0)) {
+            return roundDownEven(sourceShortSide)
+        }
+        return null
+    }
+
+    fun formatMb(bytes: Long): String =
+        String.format(Locale.US, "%.2f", bytes / (1024.0 * 1024.0))
+
+    fun formatTargetMb(targetMb: Double): String =
+        if (targetMb % 1.0 == 0.0) targetMb.toInt().toString() else String.format(Locale.US, "%.2f", targetMb).trimEnd('0').trimEnd('.')
+
+    fun formatOverTargetMessage(
+        actualBytes: Long,
+        targetMb: Double,
+        hitBitrateFloor: Boolean,
+        encoderLabel: String,
+    ): String {
+        val actual = formatMb(actualBytes)
+        val target = formatTargetMb(targetMb)
+        val detail = if (hitBitrateFloor) {
+            "$actual MB vs $target MB target; minimum bitrate reached"
+        } else {
+            "$actual MB vs $target MB target"
+        }
+        return "Saved over target ($detail) — try lowering resolution or trimming the video • $encoderLabel"
+    }
 }

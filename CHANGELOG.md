@@ -1,5 +1,34 @@
 # Changelog
 
+## [v144.0.3] - 2026-12-26
+
+### Android reliability, batch queue & encoding fixes
+
+- Moved the batch compression queue and MediaStore output creation inside
+  `CompressionService` so multi-video batches finish cleanly in the background
+  without triggering `ForegroundServiceStartNotAllowedException` on Android 12+.
+- Rounded scaled video dimensions to even pixel sizes via Media3
+  `Presentation.createForShortSide(...).copyWithUnsetSideRoundedTo(2)` (and
+  enforced even dimensions on odd-sized sources), fixing 240p and 480p H.264
+  `ERROR_CODE_ENCODING_FORMAT_UNSUPPORTED` failures on 16:9 videos while
+  preserving portrait/sideways orientation.
+- Added explicit over-target Amber warnings (and `OVER TARGET` history badges)
+  suggesting lowering resolution or trimming when an output still exceeds the
+  target size after retries or reaches the 64 kbps bitrate floor, and bumped
+  bitrate retries to 3.
+- Replaced Media3's default frame-drop effect with `FrameRateCapEffect` for
+  accurate fractional frame-rate caps (such as 30 -> 24 fps and 60 -> 24 fps).
+- Preserved live batch queue, progress, Cancel button, and form selections
+  across screen rotation via `CompressionService.uiState` (`StateFlow`) and
+  `rememberSaveable`.
+- Isolated per-item failures inside batches so one unreadable video is skipped
+  without aborting the rest of the queue or trapping subsequent Compress runs.
+- Fixed the stale `v143.0.0` header string (now reads `PackageInfo.versionName`),
+  fixed `"Recent jobs"` contrast by wrapping the root layout in a dark `Surface`,
+  and pinned `SystemBarStyle.dark` so status/navigation bar icons remain readable
+  when the system is in light mode.
+- Synchronized all platform versions to `144.0.3.0`.
+
 ## [v144.0.2] - 2026-12-25
 
 ### Android R8 shrinking & reproducible F-Droid builds
