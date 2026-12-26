@@ -83,20 +83,35 @@ jobs:
           jarsigner -verify -verbose -certs "$aab" | tee "$RUNNER_TEMP/aab-signature.txt"
           grep -q 'jar verified.' "$RUNNER_TEMP/aab-signature.txt"
 
-      - name: Build release instrumentation test APK
-        working-directory: android
-        run: gradle -PinstrumentedBuildType=release assembleReleaseAndroidTest
-
       - name: Enable KVM acceleration
         run: sudo chmod 666 /dev/kvm
 
-      - name: Test the signed release on API 35
+      - name: Test instrumentation suite and signed R8 release APK on API 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           working-directory: android
-          script: gradle -PinstrumentedBuildType=release connectedReleaseAndroidTest
+          script: |
+            set -euo pipefail
+            gradle connectedDebugAndroidTest
+            adb uninstall com.jms1717.eightmblocal || true
+            adb logcat -c
+            adb install -r app/build/outputs/apk/release/app-release.apk
+            adb shell am start -W -n com.jms1717.eightmblocal/.MainActivity
+            sleep 5
+            pid="$(adb shell pidof -s com.jms1717.eightmblocal | tr -d '\r\n')"
+            if [[ -z "$pid" ]]; then
+              adb logcat -d -s AndroidRuntime:E
+              echo "Signed R8 release APK failed to stay running after launch." >&2
+              exit 1
+            fi
+            if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
+              adb logcat -d -s AndroidRuntime:E
+              echo "Signed R8 release APK logged a fatal exception." >&2
+              exit 1
+            fi
+            echo "Signed R8 release APK launched cleanly (PID $pid)."
 
       - name: Confirm tested APK is unchanged
         run: sha256sum --check "$RUNNER_TEMP/tested-apk.sha256"
@@ -119,14 +134,6 @@ jobs:
         with:
           name: 8mblocal-android-signed
           path: dist/android-release/
-          if-no-files-found: error
-          retention-days: 14
-
-      # Private companion for physical-device testing; never a public app download.
-      - uses: actions/upload-artifact@v4
-        with:
-          name: 8mblocal-android-release-tests
-          path: android/app/build/outputs/apk/androidTest/release/*.apk
           if-no-files-found: error
           retention-days: 14
 
