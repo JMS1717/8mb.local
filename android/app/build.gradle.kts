@@ -59,10 +59,6 @@ android {
         includeInApk = false
         includeInBundle = false
     }
-    vcsInfo {
-        // Keep release APKs deterministic across CI and F-Droid build environments.
-        include = false
-    }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

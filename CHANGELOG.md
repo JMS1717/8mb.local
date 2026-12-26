@@ -7,9 +7,8 @@
 - Enabled R8 code minification (`isMinifyEnabled = true`) and resource
   shrinking (`isShrinkResources = true`) with ProGuard rules for Android
   release builds.
-- Disabled AGP `vcsInfo` embedding (`vcsInfo.include = false`) and isolated
-  the signed release build invocation so GitHub Release APKs are reproducible
-  with F-Droid's source builds.
+- Isolated the signed release Gradle build step in CI so GitHub Release APKs
+  match F-Droid's source builds cleanly for reproducible-build verification.
 - Updated F-Droid metadata (`android/fdroid/com.jms1717.eightmblocal.yml`) with
   `Binaries` and `AllowedAPKSigningKeys` for reproducible builds and removed
   redundant `WebSite` and `UpdateCheckData` fields.
