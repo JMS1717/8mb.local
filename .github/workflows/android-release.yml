@@ -93,25 +93,8 @@ jobs:
           arch: x86_64
           working-directory: android
           script: |
-            set -euo pipefail
             gradle connectedDebugAndroidTest
-            adb uninstall com.jms1717.eightmblocal || true
-            adb logcat -c
-            adb install -r app/build/outputs/apk/release/app-release.apk
-            adb shell am start -W -n com.jms1717.eightmblocal/.MainActivity
-            sleep 5
-            pid="$(adb shell pidof -s com.jms1717.eightmblocal | tr -d '\r\n')"
-            if [[ -z "$pid" ]]; then
-              adb logcat -d -s AndroidRuntime:E
-              echo "Signed R8 release APK failed to stay running after launch." >&2
-              exit 1
-            fi
-            if adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; then
-              adb logcat -d -s AndroidRuntime:E
-              echo "Signed R8 release APK logged a fatal exception." >&2
-              exit 1
-            fi
-            echo "Signed R8 release APK launched cleanly (PID $pid)."
+            bash -euo pipefail -c 'adb uninstall com.jms1717.eightmblocal || true; adb logcat -c; adb install -r app/build/outputs/apk/release/app-release.apk; adb shell am start -W -n com.jms1717.eightmblocal/.MainActivity; sleep 5; pid="$(adb shell pidof -s com.jms1717.eightmblocal | tr -d "\r\n")"; test -n "$pid"; ! adb logcat -d -s AndroidRuntime:E | grep -q "FATAL EXCEPTION"; echo "Signed R8 release APK launched cleanly (PID $pid)."'
 
       - name: Confirm tested APK is unchanged
         run: sha256sum --check "$RUNNER_TEMP/tested-apk.sha256"
